@@ -1,0 +1,255 @@
+#include "RodinTransport.h"
+#include "RodinTransportPanel.h"
+#include "RodinGenerationSettings.h"
+#include "RodinWSServer.h"
+#if WITH_DEV_AUTOMATION_TESTS
+#include "RodinWSServerInternal.h"
+#include "Async/Async.h"
+#include "Async/TaskGraphInterfaces.h"
+#include "Misc/AutomationTest.h"
+#include "Misc/Base64.h"
+#include "Misc/ConfigCacheIni.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+#include "Misc/ScopeExit.h"
+#include "HAL/FileManager.h"
+#include "Editor.h"
+#include "Engine/Blueprint.h"
+#include "EdGraph/EdGraph.h"
+#include "K2Node_AsyncAction.h"
+#include "K2Node_CallFunction.h"
+#include "Components/Button.h"
+#include "Components/TextBlock.h"
+#include "Sockets.h"
+#include "SocketSubsystem.h"
+#include "IPAddress.h"
+#include "UObject/UnrealType.h"
+#include <string>
+
+namespace
+{
+    constexpr auto TransportFlags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter;
+    bool PumpUntil(TFunctionRef<bool()> Done, double Timeout = 30)
+    {
+        const double Deadline = FPlatformTime::Seconds() + Timeout;
+        while (!Done() && FPlatformTime::Seconds() < Deadline)
+        {
+            FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+            FPlatformProcess::Sleep(0.002f);
+        }
+        return Done();
+    }
+    bool SendAll(FSocket* Socket, const uint8* Data, int32 Count)
+    {
+        while (Count > 0)
+        {
+            int32 Sent = 0;
+            if (!Socket->Send(Data, Count, Sent) || Sent <= 0) return false;
+            Count -= Sent; Data += Sent;
+        }
+        return true;
+    }
+    FSocket* Connect(int32 Port)
+    {
+        auto* Subsystem = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM);
+        FSocket* Socket = Subsystem->CreateSocket(NAME_Stream, TEXT("Rodin offline transport regression"), false);
+        auto Address = Subsystem->CreateInternetAddr(); bool Valid;
+        Address->SetIp(TEXT("127.0.0.1"), Valid); Address->SetPort(Port);
+        Socket->SetNonBlocking(false); Socket->SetNoDelay(true);
+        if (!Socket->Connect(*Address)) { Subsystem->DestroySocket(Socket); return nullptr; }
+        const ANSICHAR* Handshake = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+        if (!SendAll(Socket, reinterpret_cast<const uint8*>(Handshake), FCStringAnsi::Strlen(Handshake))) { Subsystem->DestroySocket(Socket); return nullptr; }
+        uint8 Response[4096] = {}; int32 Read = 0;
+        if (!Socket->Wait(ESocketWaitConditions::WaitForRead, FTimespan::FromSeconds(5)) || !Socket->Recv(Response, 4095, Read) || Read <= 0 || std::string(reinterpret_cast<char*>(Response), Read).find("101") == std::string::npos)
+        { Subsystem->DestroySocket(Socket); return nullptr; }
+        return Socket;
+    }
+    bool Header(FSocket* Socket, uint64 Length, uint8 Op = 0x81)
+    {
+        uint8 Frame[14] = {Op, 0xff};
+        for (int32 I = 0; I < 8; ++I) Frame[2 + I] = uint8(Length >> ((7 - I) * 8));
+        Frame[10] = 1; Frame[11] = 2; Frame[12] = 3; Frame[13] = 4;
+        return SendAll(Socket, Frame, 14);
+    }
+    bool Payload(FSocket* Socket, const std::string& Message)
+    {
+        if (!Header(Socket, Message.size())) return false;
+        TArray<uint8> Buffer; Buffer.SetNumUninitialized(256 * 1024);
+        const uint8 Mask[] = {1,2,3,4};
+        for (size_t Offset = 0; Offset < Message.size();)
+        {
+            const int32 Count = int32(FMath::Min<size_t>(Buffer.Num(), Message.size() - Offset));
+            for (int32 I = 0; I < Count; ++I) Buffer[I] = uint8(Message[Offset + I]) ^ Mask[(Offset + I) & 3];
+            if (!SendAll(Socket, Buffer.GetData(), Count)) return false;
+            Offset += Count;
+        }
+        return true;
+    }
+    struct FClientResult { bool Ok = false; FString Error; int64 MessageBytes = 0; };
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRodinTransportPanelTest, "Rodin.Transport.PanelLimitsAndRecovery", TransportFlags)
+bool FRodinTransportPanelTest::RunTest(const FString& Parameters)
+{
+    TestEqual(TEXT("Default model message ceiling"), URodinTransport::ModelMessageLimit(), int64(512) * 1024 * 1024);
+    TestEqual(TEXT("Small diagnostics retained"), URodinTransport::SummarizeMessage(TEXT("hello")), FString(TEXT("hello")));
+    TestFalse(TEXT("Base64 omitted even in short messages"), URodinTransport::SummarizeMessage(TEXT("data:model/usdz;base64,secret")).Contains(TEXT("secret")));
+    TestTrue(TEXT("Large logs are bounded"), URodinTransport::SummarizeMessage(FString::ChrN(10000, TEXT('x'))).Len() < 200);
+    int32 Previous = 0; const bool HadPrevious = GConfig->GetInt(TEXT("Rodin.Transport"), TEXT("MaxIncomingMessageMiB"), Previous, GEngineIni);
+    GConfig->SetInt(TEXT("Rodin.Transport"), TEXT("MaxIncomingMessageMiB"), 256, GEngineIni);
+    TestEqual(TEXT("INI override honored"), URodinTransport::ModelMessageLimit(), int64(256) * 1024 * 1024);
+    GConfig->SetInt(TEXT("Rodin.Transport"), TEXT("MaxIncomingMessageMiB"), 99999, GEngineIni);
+    TestEqual(TEXT("Limit bounded for UE arrays"), URodinTransport::ModelMessageLimit(), int64(1024) * 1024 * 1024);
+    if (HadPrevious) GConfig->SetInt(TEXT("Rodin.Transport"), TEXT("MaxIncomingMessageMiB"), Previous, GEngineIni);
+    else GConfig->RemoveKey(TEXT("Rodin.Transport"), TEXT("MaxIncomingMessageMiB"), GEngineIni);
+    for (const TCHAR* Name : {TEXT("TaskPanel"), TEXT("TaskPanel_wide")})
+    {
+        UBlueprint* BP = LoadObject<UBlueprint>(nullptr, *FString::Printf(TEXT("/Rodin/%s.%s"), Name, Name));
+        FString Error;
+        if (!TestTrue(TEXT("Transport panel adapted"), RodinTransportPanel::Apply(BP, Error))) { AddError(Error); return false; }
+        TArray<UEdGraph*> Graphs = BP->UbergraphPages; Graphs.Append(BP->FunctionGraphs);
+        int32 Before = 0, After = 0, Limits = 0, Left = 0;
+        for (auto* Graph : Graphs)
+        {
+            Before += Graph->Nodes.Num();
+            for (UEdGraphNode* Node : Graph->Nodes)
+            {
+                if (auto* Function = Cast<UK2Node_CallFunction>(Node))
+                {
+                    if (Function->GetFunctionName() == TEXT("SetMaxPayloadLength"))
+                    {
+                        ++Limits; auto* In = Function->FindPinChecked(TEXT("InMaxPayloadLength"));
+                        TestTrue(TEXT("No hard-coded 100 MiB override"), In->LinkedTo.Num() == 1 && In->LinkedTo[0]->GetOwningNode()->NodeComment == TEXT("Rodin.Transport.ConfiguredLimit"));
+                    }
+                    if (Function->GetFunctionName() == TEXT("PrintString"))
+                    {
+                        auto* In = Function->FindPinChecked(TEXT("InString"));
+                        TestTrue(TEXT("All blueprint diagnostics bounded"), In->LinkedTo.Num() == 1 && In->LinkedTo[0]->GetOwningNode()->NodeComment == TEXT("Rodin.Transport.BoundedLog"));
+                    }
+                }
+                if (auto* Async = Cast<UK2Node_AsyncAction>(Node)) if (auto* Pin = Async->FindPin(TEXT("OnClientLeft")))
+                { ++Left; TestEqual(TEXT("Disconnected event wired"), Pin->LinkedTo.Num(), 1); }
+            }
+        }
+        TestEqual(TEXT("Exactly one effective limit"), Limits, 1); TestEqual(TEXT("One client disconnect event"), Left, 1);
+        TestTrue(TEXT("Repeat transport adaptation"), RodinTransportPanel::Apply(BP, Error));
+        for (auto* Graph : Graphs) After += Graph->Nodes.Num(); TestEqual(TEXT("No duplicate migration nodes"), After, Before);
+        auto* Panel = CreateWidget<URodinTaskPanel>(GEditor->GetEditorWorldContext().World(), TSubclassOf<UUserWidget>(BP->GeneratedClass.Get()));
+        Panel->TakeWidget();
+        auto* ClientProperty = FindFProperty<FObjectProperty>(Panel->GetClass(), TEXT("Clients_1"));
+        auto* Pending = FindFProperty<FBoolProperty>(Panel->GetClass(), TEXT("willSend"));
+        auto* Submit = Panel->GetWidgetFromName(TEXT("Submit_BTN"));
+        URodinWS* First = NewObject<URodinWS>(); URodinWS* Next = NewObject<URodinWS>();
+        Panel->HandleTransportConnected(First); Pending->SetPropertyValue_InContainer(Panel, true); Submit->SetIsEnabled(false);
+        Panel->HandleTransportDisconnected(First, 1006, TEXT("Received too big message"));
+        TestFalse(TEXT("No stale queued task after disconnect"), Pending->GetPropertyValue_InContainer(Panel));
+        TestTrue(TEXT("Retry enabled"), Submit->GetIsEnabled());
+        TestNull(TEXT("Stale socket cleared"), ClientProperty->GetObjectPropertyValue_InContainer(Panel));
+        TestTrue(TEXT("Actionable size status"), Cast<UTextBlock>(Panel->GetWidgetFromName(TEXT("TaskQueue")))->GetText().ToString().Contains(TEXT("512 MiB")));
+        Panel->HandleTransportConnected(Next); Pending->SetPropertyValue_InContainer(Panel, true);
+        Panel->HandleTransportDisconnected(First, 1006, TEXT("late close"));
+        TestEqual(TEXT("Late close preserves current socket"), ClientProperty->GetObjectPropertyValue_InContainer(Panel), static_cast<UObject*>(Next));
+        TestTrue(TEXT("Late close preserves queued task"), Pending->GetPropertyValue_InContainer(Panel));
+        Panel->RemoveFromParent();
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRodinLargeTransferTest, "Rodin.Transport.LargeModelLoopbackAndOversizeRecovery", TransportFlags)
+bool FRodinLargeTransferTest::RunTest(const FString& Parameters)
+{
+    // Real TCP/WebSocket, the bundled server, and the production decode/save path. No webpage or generation credits.
+    auto Server = MakeShared<TRodinWSServerInternal<false>, ESPMode::ThreadSafe>();
+    const int64 Limit = URodinTransport::ModelMessageLimit(); Server->SetMaxPayloadLength(Limit);
+    bool Listening = false, Received = false, Saved = false, Complete = false, ServerClosed = false, OversizedRejected = false;
+    int32 CloseCode = 0, OpenCount = 0; FString CloseReason, SavedPath;
+    int64 ReceivedBytes = 0;
+    TStrongObjectPtr<URodinWSServer> Decoder(NewObject<URodinWSServer>());
+    Server->OnOpened().BindLambda([&](URodinWS*) { ++OpenCount; });
+    Server->OnClosed().BindLambda([&](URodinWS*, int32 Code, const FString& Reason) { CloseCode = Code; CloseReason = Reason; OversizedRejected |= Code == 1006 && Reason.Contains(TEXT("too big")); });
+    Server->OnMessage().BindLambda([&](URodinWS* Socket, TArray<uint8> Data, ERodinWSOpCode Code)
+    {
+        if (Code != ERodinWSOpCode::TEXT) return;
+        ReceivedBytes = Data.Num();
+        if (Data.Num() > 100 * 1024 * 1024)
+        {
+            Received = true;
+            const FUTF8ToTCHAR Text(reinterpret_cast<const ANSICHAR*>(Data.GetData()), Data.Num());
+            FString Json(Text.Length(), Text.Get()); Data.Empty();
+            Decoder->ST_MessageParse(Json, Saved, SavedPath);
+            Socket->Send(Saved ? TEXT("saved") : TEXT("save failed"));
+        }
+        else { Complete = true; Socket->Send(TEXT("ready")); }
+    });
+    // Allocate an ephemeral local port instead of touching the user's bridge endpoint.
+    auto* SS = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM);
+    FSocket* Reserve = SS->CreateSocket(NAME_Stream, TEXT("Rodin test port"), false);
+    auto Address = SS->CreateInternetAddr(); bool Valid; Address->SetIp(TEXT("127.0.0.1"), Valid); Address->SetPort(0);
+    if (!Reserve->Bind(*Address)) { SS->DestroySocket(Reserve); AddError(TEXT("Cannot allocate loopback port")); return false; }
+    Reserve->GetAddress(*Address);
+    const int32 Port = Address->GetPort(); Reserve->Close(); SS->DestroySocket(Reserve);
+    Server->Listen(TEXT("127.0.0.1"), TEXT("/*"), Port, FOnRodinWSServerListening::CreateLambda([&](bool Success) { Listening = Success; }),
+        FOnServerClosed::CreateLambda([&]() { ServerClosed = true; }));
+    ON_SCOPE_EXIT
+    {
+        Server->Close(); PumpUntil([&] { return ServerClosed; }, 5);
+        if (!SavedPath.IsEmpty()) IFileManager::Get().Delete(*SavedPath); // Only our generated file in the isolated project.
+    };
+    if (!TestTrue(TEXT("Loopback server listening"), PumpUntil([&] { return Listening; }, 5))) return false;
+    auto Client = Async(EAsyncExecution::Thread, [Port, Limit]()
+    {
+        FClientResult Result;
+        FSocket* Socket = Connect(Port);
+        if (!Socket) { Result.Error = TEXT("Initial websocket handshake failed"); return Result; }
+        auto* Subsystem = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM);
+        ON_SCOPE_EXIT { if (Socket) { Socket->Close(); Subsystem->DestroySocket(Socket); } };
+        const int32 RawBytes = 80 * 1024 * 1024 + 1; // Divisible by 3, decodes to a repeated 0x5a byte pattern.
+        const std::string Prefix = "{\"type\":\"send_model\",\"data\":{\"files\":[{\"content\":\"data:model/usdz;base64,";
+        const size_t Encoded = size_t(RawBytes / 3) * 4;
+        std::string Json; Json.reserve(Prefix.size() + Encoded + 10); Json += Prefix;
+        for (size_t I = 0; I < Encoded; I += 4) Json += "Wlpa";
+        Json += "\"}]}}"; Result.MessageBytes = Json.size();
+        if (!Payload(Socket, Json)) { Result.Error = TEXT("Large model socket send failed"); return Result; }
+        Json.clear(); Json.shrink_to_fit();
+        uint8 Response[128] = {}; int32 Count = 0;
+        if (!Socket->Wait(ESocketWaitConditions::WaitForRead, FTimespan::FromSeconds(40)) || !Socket->Recv(Response, 127, Count) || std::string(reinterpret_cast<char*>(Response), Count).find("saved") == std::string::npos)
+        { Result.Error = TEXT("Large model acknowledgement missing"); return Result; }
+        // Same connection must still work after parsing and disk IO.
+        if (!Payload(Socket, "{\"type\":\"ping_after_large_model\"}")) { Result.Error = TEXT("Post-transfer send failed"); return Result; }
+        if (!Socket->Wait(ESocketWaitConditions::WaitForRead, FTimespan::FromSeconds(10)) || !Socket->Recv(Response, 127, Count) || std::string(reinterpret_cast<char*>(Response), Count).find("ready") == std::string::npos)
+        { Result.Error = TEXT("Post-transfer connection lost"); return Result; }
+        // Oversized header is rejected without allocating or sending 512 MiB.
+        if (!Header(Socket, uint64(Limit) + 1)) { Result.Error = TEXT("Oversized frame header send failed"); return Result; }
+        if (!Socket->Wait(ESocketWaitConditions::WaitForRead, FTimespan::FromSeconds(5))) { Result.Error = TEXT("Oversized peer not closed"); return Result; }
+        Socket->Recv(Response, 127, Count);
+        Socket->Close(); Subsystem->DestroySocket(Socket); Socket = nullptr;
+        // A rejected client must not kill the listening server.
+        Socket = Connect(Port);
+        if (!Socket || !Payload(Socket, "{\"type\":\"ping_after_reconnect\"}")) { Result.Error = TEXT("Reconnect after rejection failed"); return Result; }
+        if (!Socket->Wait(ESocketWaitConditions::WaitForRead, FTimespan::FromSeconds(10)) || !Socket->Recv(Response, 127, Count) || std::string(reinterpret_cast<char*>(Response), Count).find("ready") == std::string::npos)
+        { Result.Error = TEXT("Reconnected client cannot exchange messages"); return Result; }
+        Result.Ok = true; return Result;
+    });
+    // Keep the editor responsive to socket callbacks while the independent client sends.
+    if (!TestTrue(TEXT("Large transfer completes within deadline"), PumpUntil([&] { return Client.IsReady(); }, 55)))
+    { Client.Wait(); return false; }
+    const FClientResult Result = Client.Get();
+    if (!Result.Ok) AddError(Result.Error);
+    TestTrue(TEXT("Received message larger than former 100 MiB ceiling"), Received && Result.MessageBytes > 100 * 1024 * 1024);
+    TestTrue(TEXT("Large model saved by production parser"), Saved);
+    TestEqual(TEXT("Decoded model byte count"), IFileManager::Get().FileSize(*SavedPath), int64(80 * 1024 * 1024 + 1));
+    TArray<uint8> Bytes;
+    if (TestTrue(TEXT("Read saved model"), FFileHelper::LoadFileToArray(Bytes, *SavedPath)))
+    {
+        bool Correct = true; for (uint8 Byte : Bytes) if (Byte != 0x5a) { Correct = false; break; }
+        TestTrue(TEXT("All decoded bytes match synthetic source"), Correct);
+    }
+    // Let pending close notifications arrive, including the rejection reason from the first client.
+    TestTrue(TEXT("Socket remains usable after transfer"), Complete);
+    TestTrue(TEXT("Reconnect opens a second client"), OpenCount >= 2);
+    TestTrue(TEXT("Oversize reason available in close callback"), OversizedRejected);
+    AddInfo(FString::Printf(TEXT("Large loopback model: %lld wire bytes, %lld decoded bytes; new cap %lld bytes. Last close code=%d reason=%s"),
+        Result.MessageBytes, IFileManager::Get().FileSize(*SavedPath), Limit, CloseCode, *CloseReason));
+    return Result.Ok;
+}
+#endif

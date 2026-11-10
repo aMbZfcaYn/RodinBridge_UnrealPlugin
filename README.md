@@ -15,7 +15,7 @@ The Rodin Bridge for Unreal integrates Rodin's powerful AI-based 3D generation c
 
 **Requirements**
 
-Unreal Engine 5.1 - 5.6
+Unreal Engine 5.5.4 or 5.7.4 on Windows / Win64, with a separate build for each engine. The task-panel Blueprint assets remain saved with UE 5.5 to support both builds. Other engine versions and platforms require separate validation.
 
 **Step-by-step Instruction**
 
@@ -28,6 +28,32 @@ Unreal Engine 5.1 - 5.6
 4. Launch Unreal Engine, open your project, and enable the plugin under ​Edit -> Plugins​​.
 
 
+
+### Generation versions
+
+Both task panels support Gen-1.5, Gen-2 and Gen-2.5. New panels default to **Gen-2.5 / Medium / 4K**.
+
+- **Gen-1.5:** Default, Detail, Smooth and Fast. Fast uses 1K textures.
+- **Gen-2:** Brilliant generation without a thinking-effort setting.
+- **Gen-2.5:** Extreme-Low, Low, Medium, High and Extreme-High thinking effort. Requests use `mode: "Brilliant"` and the matching `brilliant_mode` value.
+
+Raw/Quad polygon limits follow the selected version. The 10-million polygon option is available only for Gen-2.5 / Raw / Extreme-High. Switching to another version, effort or topology clears an unavailable high-polygon selection.
+
+The panel uses the same configuration for single-image, multi-image and text generation, and for webpage material/export configuration. The latest configuration sent to the webpage is recorded without image data or prompts in `Saved/Rodin/last-submitted-config.json` (generation) or `Saved/Rodin/last-export-config.json` (export).
+
+### Large model transfers
+
+The browser bridge accepts messages up to **512 MiB** by default (including JSON and Base64). This allows approximately 384 MiB of raw model data, less JSON overhead. Both task panels use the same native limit. An optional `[Rodin.Transport]` section in the project's `Config/DefaultEngine.ini` can set `MaxIncomingMessageMiB`; the accepted range is 1-1024 MiB. Restart the bridge after changing it.
+
+Transport logs include received byte counts, effective limits and disconnect reasons. Large/Base64 Blueprint messages are summarized instead of being printed in full. On disconnect the panel clears the stale connection and pending send state, enables retry, and keeps the generation settings. Reconnect the webpage and Export the existing result to retry without generating again.
+
+### Builds and import paths
+
+Current packages are in `.build/releases/UE5.5.4-Win64/` and `.build/releases/UE5.7.4-Win64/`. Each directory contains the `Rodin` plugin, a standard installation ZIP, test reports, logs and a SHA-256 manifest. Extract the matching ZIP into your project's `Plugins` folder. Do not mix binaries between engine versions.
+
+To rebuild and validate a release, run `tools/Build-Release.ps1 -EngineRoot "<engine directory>"`. Builds and isolated test projects stay under `.build/work`; historical output is under `.build/archive`.
+
+Returned models are imported into the Unreal asset path `/Game/RodinBridge`, independent of the project's filesystem path. Model source paths are quoted safely, including spaces and Unicode. Import failure and empty actor selection stop placement and restore the panel for retry.
 
 ### Basic Usage
 

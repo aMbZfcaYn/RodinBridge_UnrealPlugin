@@ -76,6 +76,11 @@ public class Rodin : ModuleRules
                     "AssetTools",
                     "MeshDescription",
                     "StaticMeshDescription",
+                    "RenderCore",
+                    "Sockets",
+                    "Networking",
+                    "PythonScriptPlugin",
+                    "RHI",
                     "SlateCore"
 					// ... add private dependencies that you statically link with here ...	
 				}

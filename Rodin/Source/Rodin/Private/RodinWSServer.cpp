@@ -2,6 +2,8 @@
 
 #include "RodinWSServer.h"
 #include "RodinControlNet.h"
+#include "RodinGenerationConfig.h"
+#include "RodinTransport.h"
 #include "Misc/App.h"
 #include "Misc/MessageDialog.h"
 
@@ -43,6 +45,7 @@ UPARAM(DisplayName = "RodinWS Server")URodinWSServer* URodinWSServer::CreateSecu
 	URodinWSServer* const Server = NewObject<URodinWSServer>();
 
 	Server->Internal = MakeShared<TRodinWSServerInternal<true>, ESPMode::ThreadSafe>();
+    Server->Internal->SetMaxPayloadLength(URodinTransport::ModelMessageLimit());
 
 	Server->Internal->SetSSLOptions(
 		MoveTemp(KeyFile),
@@ -210,6 +213,12 @@ void URodinWSServer::ST_SubmitInfo_Multi(
         if (!IsRunningCommandlet() && !FApp::IsUnattended() && !Error.StartsWith(TEXT("ControlNet submission cancelled:")))
             FMessageDialog::Open(EAppMsgType::Ok, FText::FromString(Error));
     };
+    if (resolution_mat != TEXT("1K") && resolution_mat != TEXT("2K") && resolution_mat != TEXT("4K"))
+    {
+        Fail(TEXT("Choose a valid material resolution (1K, 2K or 4K) before submitting."));
+        return;
+    }
+
     // Validate image inputs before generating a mesh or asking the user for a condition.
 
     TSharedPtr<FJsonObject> RootObject = MakeShareable(new FJsonObject);
@@ -247,8 +256,12 @@ void URodinWSServer::ST_SubmitInfo_Multi(
     ConfigObject->SetNumberField("voxel_condition_weight", voxel_condition_weight);
     ConfigObject->SetNumberField("pcd_condition_uncertainty", pcd_condition_uncertainty);
     ConfigObject->SetStringField("polygons", polygons);
-    ConfigObject->SetStringField("mode", modeGenerationExpansion);
-    ConfigObject->SetNumberField("quality", quality);
+    FString GenerationError;
+    if (!RodinGeneration::Apply(*ConfigObject, modeGenerationExpansion, polygons, quality, GenerationError))
+    {
+        Fail(GenerationError);
+        return;
+    }
     ConfigObject->SetBoolField("textTo", bTextTo);
     ConfigObject->SetBoolField("bypass", bBypass);
     ConfigObject->SetStringField("text", prompt_partMode);
@@ -321,9 +334,11 @@ void URodinWSServer::ST_SubmitInfo_Multi(
     sendSuccess = true;
 }
 
-void URodinWSServer::ST_MessageParse(FString JsonString, bool& endDownload, FString& modelPath)
+void URodinWSServer::ST_MessageParse(const FString& JsonString, bool& endDownload, FString& modelPath)
 {
 	endDownload = false;
+    modelPath.Reset();
+    const double ParseStarted = FPlatformTime::Seconds();
 
 	TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(JsonString);
 	TSharedPtr<FJsonObject> JsonObject;
@@ -359,12 +374,20 @@ void URodinWSServer::ST_MessageParse(FString JsonString, bool& endDownload, FStr
 	FString Filename = FString::Printf(TEXT("%02d%02d%02d%02d%02d.usdz"),
 		Now.GetMonth(), Now.GetDay(), Now.GetHour(), Now.GetMinute(), Now.GetSecond());
 
-	FString Content = (*FileObject)->GetStringField("content");
+    FString Content;
+    if (!(*FileObject)->TryGetStringField(TEXT("content"), Content) || Content.IsEmpty())
+    {
+        UE_LOG(LogTemp, Error, TEXT("Model file content is missing or empty."));
+        return;
+    }
+    // Release parsed JSON before decoding the large base64 field.
+    JsonObject.Reset();
+    Reader = TJsonReaderFactory<>::Create(TEXT(""));
 
 	const FString Base64Prefix = TEXT("data:model/usdz;base64,");
 	if (Content.StartsWith(Base64Prefix))
 	{
-		Content = Content.RightChop(Base64Prefix.Len());
+		Content.RightChopInline(Base64Prefix.Len(), EAllowShrinking::No);
 	}
 
 	TArray<uint8> DecodedBytes;
@@ -374,6 +397,7 @@ void URodinWSServer::ST_MessageParse(FString JsonString, bool& endDownload, FStr
 		return;
 	}
 
+    Content.Empty();
 	FString SaveDir = FPaths::ProjectSavedDir() / TEXT("Models");
 	IFileManager::Get().MakeDirectory(*SaveDir, true);
 
@@ -381,7 +405,8 @@ void URodinWSServer::ST_MessageParse(FString JsonString, bool& endDownload, FStr
 
 	if (FFileHelper::SaveArrayToFile(DecodedBytes, *SavePath))
 	{
-		UE_LOG(LogTemp, Log, TEXT("Model saved to: %s"), *SavePath);
+		UE_LOG(LogTemp, Log, TEXT("Model saved to: %s (%d decoded bytes; parse/decode/save %.3f s)"),
+            *SavePath, DecodedBytes.Num(), FPlatformTime::Seconds() - ParseStarted);
 		endDownload = true;
 		modelPath = SavePath;
 	}
@@ -430,6 +455,7 @@ void URodinWSServer::ST_setStatus(ERodinTaskStatus newStatus)
 URodinWSServer::URodinWSServer()
 	: Internal(MakeShared<TRodinWSServerInternal<false>, ESPMode::ThreadSafe>())
 {
+    Internal->SetMaxPayloadLength(URodinTransport::ModelMessageLimit());
 }
 
 URodinWSServer::~URodinWSServer()

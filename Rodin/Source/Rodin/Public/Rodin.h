@@ -30,6 +30,8 @@ public:
 private:
 
 	void RegisterMenus();
+	void InitializeMaterialResolutionPanels();
+	FDelegateHandle PostEngineInitHandle;
 
 private:
 	TSharedPtr<class FUICommandList> PluginCommands;

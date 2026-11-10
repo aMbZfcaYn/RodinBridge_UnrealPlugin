@@ -2,7 +2,7 @@
 
 // Default 
 static constexpr int64 DefaultMaxLifetime		= 0;
-static constexpr int64 DefaultMaxPayloadLength	= 256 * 1024;
+static constexpr int64 DefaultMaxPayloadLength	= 512LL * 1024 * 1024;
 static constexpr int64 DefaultIdleTimeout		= 120;
 static constexpr int64 DefaultMaxBackPressure	= 256 * 1024;
 
@@ -100,13 +100,13 @@ void TRodinWSProxy<bSSL>::OnMessage(std::string_view Message, uWS::OpCode Code, 
 		[
 			Self         = this->AsShared(),
 			BinMessage   = TArray<uint8>((uint8*)Message.data(), Message.size()),
-			UserCallback = MoveTemp(UserCallback),
-			Code
-		]() -> void
+            UserCallback = MoveTemp(UserCallback),
+            Code
+        ]() mutable -> void
 	{
 		check(Self->RodinWS.IsValid());
 
-		UserCallback.ExecuteIfBound(Self->RodinWS.Get(), BinMessage, NRodinWSUtils::Convert(Code));
+		UserCallback.ExecuteIfBound(Self->RodinWS.Get(), MoveTemp(BinMessage), NRodinWSUtils::Convert(Code));
 	});
 }
 
@@ -347,7 +347,8 @@ void TRodinWSServerInternal<bSSL>::Listen(FString&& Host, FString&& URI, const u
 		return;
 	}
 
-	UE_LOG(LogTemp, Log, TEXT("Starting server on %s:%d..."), *URI, Port);
+	UE_LOG(LogTemp, Log, TEXT("Starting server on %s:%d (max incoming message: %lld bytes / %lld MiB, idle timeout: %lld s)..."),
+        *URI, Port, MaxPayloadLength, MaxPayloadLength / (1024 * 1024), IdleTimeout);
 
 	Thread.Reset(new std::thread(
 	[
@@ -418,8 +419,11 @@ void TRodinWSServerInternal<bSSL>::Listen(FString&& Host, FString&& URI, const u
 			SocketData->GetProxy()->OnOpen(Server, Socket, OnOpened);
 		};
 
-		Behavior.message = [&OnMessage](FRodinWS* Socket, std::string_view Message, uWS::OpCode Code) -> void
+		Behavior.message = [&OnMessage, MaxPayloadLength](FRodinWS* Socket, std::string_view Message, uWS::OpCode Code) -> void
 		{
+            if (Message.size() >= 1024 * 1024)
+                UE_LOG(LogTemp, Display, TEXT("RodinWS received complete message: %llu bytes (limit %lld bytes)."),
+                    static_cast<uint64>(Message.size()), MaxPayloadLength);
 			FRodinWSData* const SocketData = Socket->getUserData();
 			SocketData->GetProxy()->OnMessage(Message, Code, OnMessage);
 		};
@@ -444,9 +448,12 @@ void TRodinWSServerInternal<bSSL>::Listen(FString&& Host, FString&& URI, const u
 			};
 		}
 
-		Behavior.close = [&OnClosed](FRodinWS* Socket, int Code, std::string_view Message) -> void
+		Behavior.close = [&OnClosed, MaxPayloadLength](FRodinWS* Socket, int Code, std::string_view Message) -> void
 		{
-			UE_LOG(LogTemp, Verbose, TEXT("RodinWS closed."));
+            // Emit on the socket thread as well: a busy import must not hide the close reason.
+            const FString Reason = NRodinWSUtils::Convert(Message.substr(0, 256));
+            UE_LOG(LogTemp, Display, TEXT("RodinWS client disconnected: code=%d reason=%s maxIncomingBytes=%lld."),
+                Code, Reason.IsEmpty() ? TEXT("(no reason supplied)") : *Reason, MaxPayloadLength);
 
 			FRodinWSData* const SocketData = Socket->getUserData();
 			

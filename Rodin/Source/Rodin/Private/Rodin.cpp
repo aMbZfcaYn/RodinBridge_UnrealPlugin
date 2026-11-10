@@ -2,6 +2,11 @@
 
 #include "Rodin.h"
 #include "RodinControlNetPanel.h"
+#include "RodinMaterialResolutionPanel.h"
+#include "RodinGenerationPanel.h"
+#include "RodinTransportPanel.h"
+#include "RodinImportPanel.h"
+#include "Misc/CoreDelegates.h"
 #include "RodinPluginStyle.h"
 #include "RodinPluginCommands.h"
 #if WITH_EDITOR
@@ -18,6 +23,7 @@ static const FName RodinPluginTabName("Rodin");
 void FRodinModule::StartupModule()
 {
 #if WITH_EDITOR
+	PostEngineInitHandle = FCoreDelegates::OnPostEngineInit.AddRaw(this, &FRodinModule::InitializeMaterialResolutionPanels);
 	FRodinPluginStyle::Initialize();
 	FRodinPluginStyle::ReloadTextures();
 	FRodinPluginCommands::Register();
@@ -37,6 +43,7 @@ void FRodinModule::StartupModule()
 void FRodinModule::ShutdownModule()
 {
 #if WITH_EDITOR
+	FCoreDelegates::OnPostEngineInit.Remove(PostEngineInitHandle);
 	UToolMenus::UnRegisterStartupCallback(this);
 
 	UToolMenus::UnregisterOwner(this);
@@ -79,7 +86,11 @@ void FRodinModule::PluginButtonClicked()
 	}
 
     FString AdaptationError;
-    if (!RodinControlNetPanel::Apply(EditorWidget, AdaptationError))
+    if (!RodinMaterialResolutionPanel::Apply(EditorWidget, AdaptationError) ||
+        !RodinControlNetPanel::Apply(EditorWidget, AdaptationError) ||
+        !RodinGenerationPanel::Apply(EditorWidget, AdaptationError) ||
+        !RodinTransportPanel::Apply(EditorWidget, AdaptationError) ||
+        !RodinImportPanel::Apply(EditorWidget, AdaptationError))
     {
         UE_LOG(LogTemp, Error, TEXT("%s"), *AdaptationError);
         FMessageDialog::Open(EAppMsgType::Ok, FText::FromString(AdaptationError));
@@ -91,6 +102,24 @@ void FRodinModule::PluginButtonClicked()
 	{
 		EditorUtilitySubsystem->SpawnAndRegisterTab(EditorWidget);
 	}
+#endif
+}
+
+void FRodinModule::InitializeMaterialResolutionPanels()
+{
+#if WITH_EDITOR
+    // Adapt both assets before editor utility tabs are restored, including the wide panel opened directly.
+    for (const TCHAR* Path : {TEXT("/Rodin/TaskPanel.TaskPanel"), TEXT("/Rodin/TaskPanel_wide.TaskPanel_wide")})
+    {
+        UEditorUtilityWidgetBlueprint* Panel = LoadObject<UEditorUtilityWidgetBlueprint>(nullptr, Path);
+        FString Error;
+        if (!RodinMaterialResolutionPanel::Apply(Panel, Error) ||
+            !RodinControlNetPanel::Apply(Panel, Error) ||
+            !RodinGenerationPanel::Apply(Panel, Error) ||
+            !RodinTransportPanel::Apply(Panel, Error) ||
+            !RodinImportPanel::Apply(Panel, Error))
+            UE_LOG(LogTemp, Error, TEXT("Rodin panel initialization failed for %s: %s"), Path, *Error);
+    }
 #endif
 }
 

@@ -2,6 +2,7 @@
 #include "RodinWSClient.h"
 #include "RodinWSServer.h"
 #include "RodinWSServerInternal.h"
+#include "RodinGenerationConfig.h"
 
 void URodinWS::Send(const FString& Message)
 {
@@ -11,8 +12,9 @@ void URodinWS::Send(const FString& Message)
 void URodinWS::Send(FString&& Message)
 {
 	auto Proxy = SocketProxy.Pin();
-	if (Proxy)
+	if (Proxy && !Message.IsEmpty())
 	{
+        RodinGeneration::AuditSentMessage(Message);
 		Proxy->SendMessage(MoveTemp(Message));
 	}
 }

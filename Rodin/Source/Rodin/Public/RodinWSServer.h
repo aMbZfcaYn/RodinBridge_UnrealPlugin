@@ -240,7 +240,7 @@ public:
         bool& loadFileSuccess, bool& sendSuccess, FString& OutJson, FString& taskID);
 
     UFUNCTION(BlueprintCallable, Category = "RodinWS|Server|BP")
-    void ST_MessageParse(FString JsonString, bool& endDownload, FString& modelPath);
+    void ST_MessageParse(const FString& JsonString, bool& endDownload, FString& modelPath);
     
     UFUNCTION(BlueprintCallable, Category = "RodinWS|BP", meta = (DisplayName = "Get Actor Size"))
     static void BP_actorSize(AActor* TargetActor, float& sizeX, float& sizeY, float& sizeZ);
