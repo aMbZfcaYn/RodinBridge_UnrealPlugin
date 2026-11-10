@@ -7,6 +7,7 @@
 #include "RodinTransportPanel.h"
 #include "RodinImportPanel.h"
 #include "Misc/CoreDelegates.h"
+#include "Runtime/Launch/Resources/Version.h"
 #include "RodinPluginStyle.h"
 #include "RodinPluginCommands.h"
 #if WITH_EDITOR
@@ -17,13 +18,24 @@
 #include "EditorUtilitySubsystem.h"
 #endif
 DEFINE_LOG_CATEGORY(LogWSServer);
+namespace
+{
+    FSimpleMulticastDelegate& PostEngineInitDelegate()
+    {
+#if ENGINE_MAJOR_VERSION > 5 || (ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 8)
+        return FCoreDelegates::GetOnPostEngineInit();
+#else
+        return FCoreDelegates::OnPostEngineInit;
+#endif
+    }
+}
 static const FName RodinPluginTabName("Rodin");
 #define LOCTEXT_NAMESPACE "FRodinModule"
 
 void FRodinModule::StartupModule()
 {
 #if WITH_EDITOR
-	PostEngineInitHandle = FCoreDelegates::OnPostEngineInit.AddRaw(this, &FRodinModule::InitializeMaterialResolutionPanels);
+	PostEngineInitHandle = PostEngineInitDelegate().AddRaw(this, &FRodinModule::InitializeMaterialResolutionPanels);
 	FRodinPluginStyle::Initialize();
 	FRodinPluginStyle::ReloadTextures();
 	FRodinPluginCommands::Register();
@@ -43,7 +55,7 @@ void FRodinModule::StartupModule()
 void FRodinModule::ShutdownModule()
 {
 #if WITH_EDITOR
-	FCoreDelegates::OnPostEngineInit.Remove(PostEngineInitHandle);
+	PostEngineInitDelegate().Remove(PostEngineInitHandle);
 	UToolMenus::UnRegisterStartupCallback(this);
 
 	UToolMenus::UnregisterOwner(this);

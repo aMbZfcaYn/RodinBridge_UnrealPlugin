@@ -15,7 +15,7 @@ The Rodin Bridge for Unreal integrates Rodin's powerful AI-based 3D generation c
 
 **Requirements**
 
-Unreal Engine 5.5.4 or 5.7.4 on Windows / Win64, with a separate build for each engine. The task-panel Blueprint assets remain saved with UE 5.5 to support both builds. Other engine versions and platforms require separate validation.
+Unreal Engine 5.5.4, 5.7.4 or 5.8.4 on Windows / Win64, with a separate build for each engine. The task-panel Blueprint assets remain saved with UE 5.5 to support these builds. Other engine versions and platforms require separate validation.
 
 **Step-by-step Instruction**
 
@@ -49,7 +49,7 @@ Transport logs include received byte counts, effective limits and disconnect rea
 
 ### Builds and import paths
 
-Current packages are in `.build/releases/UE5.5.4-Win64/` and `.build/releases/UE5.7.4-Win64/`. Each directory contains the `Rodin` plugin, a standard installation ZIP, test reports, logs and a SHA-256 manifest. Extract the matching ZIP into your project's `Plugins` folder. Do not mix binaries between engine versions.
+Current packages are in `.build/releases/UE5.5.4-Win64/`, `.build/releases/UE5.7.4-Win64/` and `.build/releases/UE5.8.4-Win64/`. Each directory contains the `Rodin` plugin, a standard installation ZIP, test reports, logs and a SHA-256 manifest. Extract the matching ZIP into your project's `Plugins` folder. Do not mix binaries between engine versions.
 
 To rebuild and validate a release, run `tools/Build-Release.ps1 -EngineRoot "<engine directory>"`. Builds and isolated test projects stay under `.build/work`; historical output is under `.build/archive`.
 

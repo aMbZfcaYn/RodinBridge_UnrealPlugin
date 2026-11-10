@@ -222,8 +222,8 @@ void URodinWSServer::ST_SubmitInfo_Multi(
     // Validate image inputs before generating a mesh or asking the user for a condition.
 
     TSharedPtr<FJsonObject> RootObject = MakeShareable(new FJsonObject);
-    RootObject->SetStringField("type", "fetch_task_return");
-    RootObject->SetStringField("sid", onlySID);
+    RootObject->SetStringField(TEXT("type"), TEXT("fetch_task_return"));
+    RootObject->SetStringField(TEXT("sid"), onlySID);
 
     TSharedPtr<FJsonObject> TaskObject = MakeShareable(new FJsonObject);
     const RodinControlNet::EMode Mode = RodinControlNet::ParseMode(mode_controlNet);
@@ -236,37 +236,37 @@ void URodinWSServer::ST_SubmitInfo_Multi(
         Mode == RodinControlNet::EMode::BoundingBox ? TEXT("bbox") :
         Mode == RodinControlNet::EMode::Voxel ? TEXT("voxel") : TEXT("pointCloud");
     TaskObject->SetStringField(TEXT("type"), WireMode);
-    TaskObject->SetStringField("id", onlySID);
-    TaskObject->SetStringField("prompt", prompt_partMode.IsEmpty() ? "" : prompt_partMode);
+    TaskObject->SetStringField(TEXT("id"), onlySID);
+    TaskObject->SetStringField(TEXT("prompt"), prompt_partMode.IsEmpty() ? TEXT("") : prompt_partMode);
 
     TSharedPtr<FJsonObject> ConfigObject = MakeShareable(new FJsonObject);
-    ConfigObject->SetStringField("type", mode_windowsClick);
+    ConfigObject->SetStringField(TEXT("type"), mode_windowsClick);
 
     TSharedPtr<FJsonObject> MaterialObject = MakeShareable(new FJsonObject);
     TArray<TSharedPtr<FJsonValue>> TypeArray;
     if (bUseShaded) TypeArray.Add(MakeShared<FJsonValueString>(TEXT("Shaded")));
     if (bUsePBR)    TypeArray.Add(MakeShared<FJsonValueString>(TEXT("PBR")));
-    MaterialObject->SetArrayField("type", TypeArray);
-    MaterialObject->SetStringField("resolution", resolution_mat);
+    MaterialObject->SetArrayField(TEXT("type"), TypeArray);
+    MaterialObject->SetStringField(TEXT("resolution"), resolution_mat);
 
-    ConfigObject->SetObjectField("material", MaterialObject);
-    ConfigObject->SetNumberField("height", height_model);
-    ConfigObject->SetStringField("align", align_noneMode);
-    ConfigObject->SetStringField("voxel_condition_cfg", voxel_condition_cfg);
-    ConfigObject->SetNumberField("voxel_condition_weight", voxel_condition_weight);
-    ConfigObject->SetNumberField("pcd_condition_uncertainty", pcd_condition_uncertainty);
-    ConfigObject->SetStringField("polygons", polygons);
+    ConfigObject->SetObjectField(TEXT("material"), MaterialObject);
+    ConfigObject->SetNumberField(TEXT("height"), height_model);
+    ConfigObject->SetStringField(TEXT("align"), align_noneMode);
+    ConfigObject->SetStringField(TEXT("voxel_condition_cfg"), voxel_condition_cfg);
+    ConfigObject->SetNumberField(TEXT("voxel_condition_weight"), voxel_condition_weight);
+    ConfigObject->SetNumberField(TEXT("pcd_condition_uncertainty"), pcd_condition_uncertainty);
+    ConfigObject->SetStringField(TEXT("polygons"), polygons);
     FString GenerationError;
     if (!RodinGeneration::Apply(*ConfigObject, modeGenerationExpansion, polygons, quality, GenerationError))
     {
         Fail(GenerationError);
         return;
     }
-    ConfigObject->SetBoolField("textTo", bTextTo);
-    ConfigObject->SetBoolField("bypass", bBypass);
-    ConfigObject->SetStringField("text", prompt_partMode);
+    ConfigObject->SetBoolField(TEXT("textTo"), bTextTo);
+    ConfigObject->SetBoolField(TEXT("bypass"), bBypass);
+    ConfigObject->SetStringField(TEXT("text"), prompt_partMode);
 
-    TaskObject->SetObjectField("config", ConfigObject);
+    TaskObject->SetObjectField(TEXT("config"), ConfigObject);
 
     TArray<TSharedPtr<FJsonValue>> ImageArray;
     for (const FString& ImagePath : ImagePaths)
@@ -293,10 +293,10 @@ void URodinWSServer::ST_SubmitInfo_Multi(
         FString MD5Hash = FMD5::HashBytes(ImageData.GetData(), ImageData.Num());
 
         TSharedPtr<FJsonObject> ImageObject = MakeShareable(new FJsonObject);
-        ImageObject->SetStringField("format", Extension);
-        ImageObject->SetNumberField("length", ImageData.Num());
-        ImageObject->SetStringField("md5", MD5Hash);
-        ImageObject->SetStringField("content", FString::Printf(TEXT("data:image/%s;base64,%s"), *Extension, *FBase64::Encode(ImageData)));
+        ImageObject->SetStringField(TEXT("format"), Extension);
+        ImageObject->SetNumberField(TEXT("length"), ImageData.Num());
+        ImageObject->SetStringField(TEXT("md5"), MD5Hash);
+        ImageObject->SetStringField(TEXT("content"), FString::Printf(TEXT("data:image/%s;base64,%s"), *Extension, *FBase64::Encode(ImageData)));
 
         ImageArray.Add(MakeShareable(new FJsonValueObject(ImageObject)));
     }
@@ -305,7 +305,7 @@ void URodinWSServer::ST_SubmitInfo_Multi(
         Fail(bTextTo ? TEXT("Enter a text prompt before submitting.") : TEXT("Choose at least one input image before submitting."));
         return;
     }
-    TaskObject->SetArrayField("image", ImageArray);
+    TaskObject->SetArrayField(TEXT("image"), ImageArray);
 
 
     RodinControlNet::FCondition Condition;
@@ -319,7 +319,7 @@ void URodinWSServer::ST_SubmitInfo_Multi(
     if (Condition.HeightInMeters.IsSet())
         ConfigObject->SetNumberField(TEXT("height"), Condition.HeightInMeters.GetValue());
 
-    RootObject->SetObjectField("task", TaskObject);
+    RootObject->SetObjectField(TEXT("task"), TaskObject);
 
     TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&OutJson);
     if (!FJsonSerializer::Serialize(RootObject.ToSharedRef(), Writer))
@@ -350,14 +350,14 @@ void URodinWSServer::ST_MessageParse(const FString& JsonString, bool& endDownloa
 	}
 
 	const TSharedPtr<FJsonObject>* DataObject;
-	if (!JsonObject->TryGetObjectField("data", DataObject))
+	if (!JsonObject->TryGetObjectField(TEXT("data"), DataObject))
 	{
 		UE_LOG(LogTemp, Error, TEXT("Missing 'data' field."));
 		return;
 	}
 
 	const TArray<TSharedPtr<FJsonValue>>* FilesArray;
-	if (!(*DataObject)->TryGetArrayField("files", FilesArray) || FilesArray->Num() == 0)
+	if (!(*DataObject)->TryGetArrayField(TEXT("files"), FilesArray) || FilesArray->Num() == 0)
 	{
 		UE_LOG(LogTemp, Error, TEXT("Missing or empty 'files' array."));
 		return;

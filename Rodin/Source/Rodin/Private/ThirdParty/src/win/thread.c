@@ -396,8 +396,7 @@ int uv_sem_trywait(uv_sem_t* sem) {
   if (r == WAIT_TIMEOUT)
     return UV_EAGAIN;
 
-  abort();
-  return -1; /* Satisfy the compiler. */
+  abort(); /* Does not return. */
 }
 
 
