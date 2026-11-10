@@ -59,6 +59,7 @@ public class Rodin : ModuleRules
         {
             PublicDependencyModuleNames.AddRange(new string[] {
                 "Blutility",
+                "EditorSubsystem",
                 "Slate"
             });
 

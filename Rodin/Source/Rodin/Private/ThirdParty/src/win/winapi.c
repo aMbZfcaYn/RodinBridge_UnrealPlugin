@@ -58,6 +58,11 @@ sPowerRegisterSuspendResumeNotification pPowerRegisterSuspendResumeNotification;
 sSetWinEventHook pSetWinEventHook;
 
 
+/* GetProcAddress returns FARPROC; each export is cast to its declared Windows ABI. */
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4191)
+#endif
 void uv_winapi_init(void) {
   HMODULE ntdll_module;
   HMODULE powrprof_module;
@@ -147,5 +152,8 @@ void uv_winapi_init(void) {
       GetProcAddress(user32_module, "SetWinEventHook");
   }
 }
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
 #endif

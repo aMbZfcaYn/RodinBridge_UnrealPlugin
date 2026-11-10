@@ -91,6 +91,8 @@ public:
 
 	FAtomicStatus ServerStatus;
 
+    TAtomic<bool> bCloseRequested{false};
+
 	FCriticalSection LoopAccess;
 
 	uWS::Loop* Loop;

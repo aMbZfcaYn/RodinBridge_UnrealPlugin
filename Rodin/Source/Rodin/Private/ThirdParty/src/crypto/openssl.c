@@ -675,7 +675,15 @@ struct us_internal_ssl_socket_context_t *us_internal_create_ssl_socket_context(s
     context->sc.ignore_data = (int (*)(struct us_socket_t *)) ssl_ignore_data;
 
     /* Parent contexts may use SNI */
+    /* OpenSSL's callback registration macro erases the validated SNI callback signature. */
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4191)
+#endif
     SSL_CTX_set_tlsext_servername_callback(context->ssl_context, sni_cb);
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
     SSL_CTX_set_tlsext_servername_arg(context->ssl_context, context);
 
     /* Also create the SNI tree */

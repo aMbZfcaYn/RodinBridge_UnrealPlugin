@@ -347,6 +347,8 @@ void TRodinWSServerInternal<bSSL>::Listen(FString&& Host, FString&& URI, const u
 		return;
 	}
 
+	SharedRessources->bCloseRequested.Store(false);
+
 	UE_LOG(LogTemp, Log, TEXT("Starting server on %s:%d (max incoming message: %lld bytes / %lld MiB, idle timeout: %lld s)..."),
         *URI, Port, MaxPayloadLength, MaxPayloadLength / (1024 * 1024), IdleTimeout);
 
@@ -498,9 +500,18 @@ void TRodinWSServerInternal<bSSL>::Listen(FString&& Host, FString&& URI, const u
 
 				UE_LOG(LogTemp, Log, TEXT("RodinWS Server started at %s."), *_URI);
 
+                FScopeLock Lock(&SharedRessources->LoopAccess);
 				SharedRessources->Loop         = uWS::Loop::get();
 				SharedRessources->ListenSocket = ListenSocket;
 				SharedRessources->ServerStatus = ERodinWSServerState::Running;
+                // Closing a tab may race the worker that binds the port.
+                if (SharedRessources->bCloseRequested.Load())
+                {
+                    SharedRessources->ServerStatus = ERodinWSServerState::Closing;
+                    us_listen_socket_close(0, ListenSocket);
+                    SharedRessources->ListenSocket = nullptr;
+                    return false;
+                }
 
 				return true;
 			}());
@@ -544,6 +555,7 @@ void TRodinWSServerInternal<bSSL>::Listen(FString&& Host, FString&& URI, const u
 template<bool bSSL>
 void TRodinWSServerInternal<bSSL>::Close()
 {
+    SharedRessources->bCloseRequested.Store(true);
 	ERodinWSServerState Expected = ERodinWSServerState::Running;
 	if (SharedRessources->ServerStatus.CompareExchange(Expected, ERodinWSServerState::Closing))
 	{
@@ -555,10 +567,6 @@ void TRodinWSServerInternal<bSSL>::Close()
 				SharedRessources->ListenSocket = nullptr;
 
 				UE_LOG(LogTemp, Verbose, TEXT("Closed listening socket."));
-			}
-			else
-			{
-				UE_LOG(LogTemp, Warning, TEXT("Failed to close server: ListenSocket was nullptr."));
 			}
 		};
 
@@ -574,10 +582,6 @@ void TRodinWSServerInternal<bSSL>::Close()
 				UE_LOG(LogTemp, Warning, TEXT("Failed to close server: Loop was nullptr."));
 			}
 		}
-	}
-	else
-	{
-		UE_LOG(LogTemp, Warning, TEXT("Called Close() on RodinWS Server but the server wasn't running."));
 	}
 }
 

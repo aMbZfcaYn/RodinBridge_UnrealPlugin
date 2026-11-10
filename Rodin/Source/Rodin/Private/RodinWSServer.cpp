@@ -486,15 +486,14 @@ void URodinWSServer::Listen(FString URI, const int32 Port, FOnRodinWSServerListe
 
 void URodinWSServer::StopListening()
 {
-	if (Internal->GetServerState() == ERodinWSServerState::Running)
-	{
-		Internal->Close();
-	}
+    const auto State = Internal->GetServerState();
+    if (State == ERodinWSServerState::Running || State == ERodinWSServerState::Starting)
+        Internal->Close();
 }
 
 void URodinWSServer::SetIdleTimeout(const int64 InIdleTimeout)
 {
-	ensureMsgf(InIdleTimeout == 0 || InIdleTimeout >= 8, TEXT("Idle timeout must be 0 or in [8;inf[. Provided: %d."), InIdleTimeout);
+	ensureMsgf(InIdleTimeout == 0 || InIdleTimeout >= 8, TEXT("Idle timeout must be 0 or in [8;inf[. Provided: %lld."), InIdleTimeout);
 
 	Internal->SetIdleTimeout(InIdleTimeout);
 }
@@ -558,7 +557,7 @@ void URodinWSServer::SetMaxBackPressure(const int64 InMaxBackPressure)
 
 UPARAM(DisplayName = "State")ERodinWSServerState URodinWSServer::GetServerState() const
 {
-	return UPARAM(DisplayName = "State")ERodinWSServerState();
+	return Internal->GetServerState();
 }
 
 void URodinWSServer::InternalOnServerClosed()

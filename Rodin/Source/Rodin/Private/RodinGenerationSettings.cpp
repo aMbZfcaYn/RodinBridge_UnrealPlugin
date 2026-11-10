@@ -3,6 +3,7 @@
 #include "RodinPanelStyle.h"
 #include "RodinTransport.h"
 #include "RodinWSServer.h"
+#include "Editor.h"
 #include "Styling/AppStyle.h"
 #include "Blueprint/WidgetTree.h"
 #include "Components/Border.h"
@@ -262,6 +263,16 @@ void URodinTaskPanel::NativeConstruct()
 {
     Super::NativeConstruct();
     if (URodinGenerationSettings* S = Settings()) S->AttachPanel(this);
+    if (auto* Bridge = GEditor ? GEditor->GetEditorSubsystem<URodinBridgeSubsystem>() : nullptr) Bridge->RegisterPanel(this);
+}
+void URodinTaskPanel::NativeDestruct()
+{
+    if (auto* Bridge = GEditor ? GEditor->GetEditorSubsystem<URodinBridgeSubsystem>() : nullptr) Bridge->UnregisterPanel(this);
+    Super::NativeDestruct();
+}
+void URodinTaskPanel::PrepareBridgeSubmission()
+{
+    if (auto* Bridge = GEditor ? GEditor->GetEditorSubsystem<URodinBridgeSubsystem>() : nullptr) Bridge->PrepareSubmission(this);
 }
 FString URodinTaskPanel::GenerationMode() const { auto* S = Settings(); return S ? S->Mode() : TEXT("gen-2.5-medium"); }
 FString URodinTaskPanel::GenerationTopology() const { auto* S = Settings(); return S ? S->Topology : TEXT("Raw"); }

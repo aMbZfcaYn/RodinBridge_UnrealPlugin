@@ -18,6 +18,7 @@
 #include "EdGraph/EdGraph.h"
 #include "K2Node_AsyncAction.h"
 #include "K2Node_CallFunction.h"
+#include "K2Node_SwitchEnum.h"
 #include "Components/Button.h"
 #include "Components/TextBlock.h"
 #include "Sockets.h"
@@ -127,8 +128,13 @@ bool FRodinTransportPanelTest::RunTest(const FString& Parameters)
                         TestTrue(TEXT("All blueprint diagnostics bounded"), In->LinkedTo.Num() == 1 && In->LinkedTo[0]->GetOwningNode()->NodeComment == TEXT("Rodin.Transport.BoundedLog"));
                     }
                 }
-                if (auto* Async = Cast<UK2Node_AsyncAction>(Node)) if (auto* Pin = Async->FindPin(TEXT("OnClientLeft")))
-                { ++Left; TestEqual(TEXT("Disconnected event wired"), Pin->LinkedTo.Num(), 1); }
+                if (auto* Dispatch = Cast<UK2Node_SwitchEnum>(Node))
+                    if (Node->NodeComment == TEXT("Rodin.Transport.SharedBridgeDispatch"))
+                    {
+                        ++Left;
+                        auto* Pin = Dispatch->FindPinChecked(FName(*StaticEnum<ERodinBridgeEvent>()->GetNameStringByValue(int64(ERodinBridgeEvent::ClientLeft))));
+                        TestEqual(TEXT("Disconnected event wired"), Pin->LinkedTo.Num(), 1);
+                    }
             }
         }
         TestEqual(TEXT("Exactly one effective limit"), Limits, 1); TestEqual(TEXT("One client disconnect event"), Left, 1);
@@ -152,6 +158,110 @@ bool FRodinTransportPanelTest::RunTest(const FString& Parameters)
         TestTrue(TEXT("Late close preserves queued task"), Pending->GetPropertyValue_InContainer(Panel));
         Panel->RemoveFromParent();
     }
+    return true;
+}
+
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRodinAutoBridgeTest, "Rodin.Transport.WindowAutoListenAndLifecycle", TransportFlags)
+bool FRodinAutoBridgeTest::RunTest(const FString& Parameters)
+{
+    auto* Bridge = GEditor->GetEditorSubsystem<URodinBridgeSubsystem>();
+    auto MakePanel = [this](const TCHAR* Name)
+    {
+        auto* BP = LoadObject<UBlueprint>(nullptr, *FString::Printf(TEXT("/Rodin/%s.%s"), Name, Name));
+        FString Error;
+        if (!BP || !RodinTransportPanel::Apply(BP, Error)) { AddError(Error); return static_cast<URodinTaskPanel*>(nullptr); }
+        return CreateWidget<URodinTaskPanel>(GEditor->GetEditorWorldContext().World(), TSubclassOf<UUserWidget>(BP->GeneratedClass.Get()));
+    };
+    auto* First = MakePanel(TEXT("TaskPanel"));
+    auto* Wide = MakePanel(TEXT("TaskPanel_wide"));
+    if (!First || !Wide) return false;
+    TSharedPtr<SWidget> FirstSlate = First->TakeWidget();
+    TSharedPtr<SWidget> WideSlate;
+    FSocket* Browser = nullptr;
+    ON_SCOPE_EXIT
+    {
+        if (Browser) { Browser->Close(); ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM)->DestroySocket(Browser); }
+        FirstSlate.Reset(); WideSlate.Reset();
+        PumpUntil([&] { return !Bridge->GetServer() || Bridge->GetServer()->GetServerState() == ERodinWSServerState::Closed; });
+    };
+    if (!TestTrue(TEXT("Opening a panel starts listening without Generate"), PumpUntil([&]
+        { return Bridge->GetServer() && Bridge->GetServer()->GetServerState() == ERodinWSServerState::Running; }))) return false;
+    auto* Server = Bridge->GetServer();
+    auto* ServerProperty = FindFProperty<FObjectProperty>(First->GetClass(), TEXT("Rodin WS Server"));
+    TestEqual(TEXT("Legacy submission uses the shared server"), ServerProperty->GetObjectPropertyValue_InContainer(First), static_cast<UObject*>(Server));
+    auto* Pending = FindFProperty<FBoolProperty>(First->GetClass(), TEXT("willSend"));
+    TestFalse(TEXT("Opening a panel does not queue generation"), Pending->GetPropertyValue_InContainer(First));
+    TestTrue(TEXT("Waiting status is visible"), PumpUntil([&] { return Cast<UTextBlock>(First->GetWidgetFromName(TEXT("TaskQueue")))->GetText().ToString().Contains(TEXT("Waiting")); }));
+    WideSlate = Wide->TakeWidget();
+    TestEqual(TEXT("Both layouts share a single listener"), Bridge->GetServer(), Server);
+    Browser = Connect(URodinBridgeSubsystem::Port);
+    if (!TestNotNull(TEXT("A browser connects before Generate"), Browser)) return false;
+    if (!TestTrue(TEXT("Connection event reaches the panel"), PumpUntil([&] { return Bridge->GetClient() != nullptr; }))) return false;
+    auto* Connected = Bridge->GetClient();
+    auto* WideClient = FindFProperty<FObjectProperty>(Wide->GetClass(), TEXT("Clients_1"));
+    TestEqual(TEXT("Both layouts see the connected browser"), WideClient->GetObjectPropertyValue_InContainer(Wide), static_cast<UObject*>(Connected));
+    auto CheckMaterialReply = [&]
+    {
+        if (!Payload(Browser, std::string(R"({"type":"fetch_material_config"})"))) return false;
+        uint32 Available = 0;
+        if (!PumpUntil([&] { return Browser->HasPendingData(Available) && Available > 0; }, 10)) return false;
+        TArray<uint8> Response; Response.SetNumUninitialized(Available);
+        int32 Read = 0;
+        if (!Browser->Recv(Response.GetData(), Response.Num(), Read)) return false;
+        const std::string Text(reinterpret_cast<const char*>(Response.GetData()), Read);
+        const size_t Match = Text.find("fetch_material_config_return");
+        if (Match == std::string::npos || Text.find("fetch_material_config_return", Match + 1) != std::string::npos) return false;
+        const double Settled = FPlatformTime::Seconds() + 0.05;
+        PumpUntil([&] { return FPlatformTime::Seconds() >= Settled; }, 0.2);
+        return !Browser->HasPendingData(Available);
+    };
+    TestTrue(TEXT("Two open layouts dispatch each webpage message only once"), CheckMaterialReply());
+    // Closing one layout must leave the browser and the other layout usable, without retaining a queued task.
+    Pending->SetPropertyValue_InContainer(First, true);
+    FirstSlate.Reset();
+    TestFalse(TEXT("Closing a panel clears its queued generation"), Pending->GetPropertyValue_InContainer(First));
+    TestTrue(TEXT("Closing one layout preserves the connection"), Connected->IsConnected());
+    TestEqual(TEXT("Listener survives with another panel open"), Server->GetServerState(), ERodinWSServerState::Running);
+    TestTrue(TEXT("Existing webpage export configuration works without generation"), CheckMaterialReply());
+    TestFalse(TEXT("Webpage requests do not queue generation"), FindFProperty<FBoolProperty>(Wide->GetClass(), TEXT("willSend"))->GetPropertyValue_InContainer(Wide));
+    Wide->PrepareBridgeSubmission();
+    TestEqual(TEXT("Generate preparation reuses the listener"), Bridge->GetServer(), Server);
+    TestEqual(TEXT("Generate preparation reuses the browser socket"), Bridge->GetClient(), Connected);
+    Browser->Close(); ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM)->DestroySocket(Browser); Browser = nullptr;
+    TestTrue(TEXT("Disconnect clears the active client"), PumpUntil([&] { return !Bridge->GetClient(); }));
+    TestEqual(TEXT("Disconnect keeps the listener available"), Server->GetServerState(), ERodinWSServerState::Running);
+    Browser = Connect(URodinBridgeSubsystem::Port);
+    if (!TestNotNull(TEXT("Webpage reconnects without Generate"), Browser)) return false;
+    TestTrue(TEXT("Reconnect updates panel state"), PumpUntil([&] { return Bridge->GetClient() != nullptr; }));
+    TestTrue(TEXT("Reconnected webpage receives one valid response"), CheckMaterialReply());
+    Browser->Close(); ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM)->DestroySocket(Browser); Browser = nullptr;
+    WideSlate.Reset();
+    TestTrue(TEXT("Closing the final panel releases the port"), PumpUntil([&] { return Server->GetServerState() == ERodinWSServerState::Closed; }));
+    // Immediately close during Starting, then reopen before its callback arrives.
+    FirstSlate = First->TakeWidget();
+    FirstSlate.Reset();
+    WideSlate = Wide->TakeWidget();
+    TestTrue(TEXT("Immediate close/reopen recovers from a pending listen"), PumpUntil([&] { return Server->GetServerState() == ERodinWSServerState::Running; }));
+    WideSlate.Reset();
+    TestTrue(TEXT("Immediate reopen listener is released"), PumpUntil([&] { return Server->GetServerState() == ERodinWSServerState::Closed; }));
+
+    // A bind failure must be visible and retryable, rather than silently waiting forever.
+    auto* Sockets = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM);
+    FSocket* Occupied = Sockets->CreateSocket(NAME_Stream, TEXT("Rodin occupied-port regression"), false);
+    ON_SCOPE_EXIT { Occupied->Close(); Sockets->DestroySocket(Occupied); };
+    auto Address = Sockets->CreateInternetAddr(); Address->SetAnyAddress(); Address->SetPort(URodinBridgeSubsystem::Port);
+    if (!TestTrue(TEXT("Reserve bridge port"), Occupied->Bind(*Address) && Occupied->Listen(1))) return false;
+    AddExpectedError(TEXT("Failed to start RodinWS server."), EAutomationExpectedErrorFlags::Contains, 1);
+    FirstSlate = First->TakeWidget();
+    TestTrue(TEXT("Bind failure is reported in the panel"), PumpUntil([&]
+    {
+        return Cast<UTextBlock>(First->GetWidgetFromName(TEXT("TaskQueue")))->GetText().ToString().Contains(TEXT("Could not listen")) &&
+            Server->GetServerState() == ERodinWSServerState::Closed;
+    }));
+    Occupied->Close();
+    First->PrepareBridgeSubmission();
+    TestTrue(TEXT("Retry starts the listener after the port is released"), PumpUntil([&] { return Server->GetServerState() == ERodinWSServerState::Running; }));
     return true;
 }
 

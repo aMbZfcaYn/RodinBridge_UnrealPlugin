@@ -3,6 +3,7 @@
 #include "Blueprint/UserWidget.h"
 #include "EditorUtilityWidget.h"
 #include "Components/ComboBoxString.h"
+#include "RodinBridgeSubsystem.h"
 #include "RodinGenerationSettings.generated.h"
 
 class UButton;
@@ -78,7 +79,12 @@ public:
     UFUNCTION(BlueprintCallable, Category="Rodin|Transport") void HandleTransportDisconnected(class URodinWS* Socket, int32 CloseCode, const FString& Reason);
     UFUNCTION(BlueprintCallable, Category="Rodin|Transport") void HandleTransportConnected(class URodinWS* Socket);
     UFUNCTION(BlueprintCallable, Category="Rodin|Import") void HandleImportFailure();
+    UFUNCTION(BlueprintCallable, Category="Rodin|Transport") void PrepareBridgeSubmission();
+    UFUNCTION(BlueprintImplementableEvent, Category="Rodin|Transport")
+    void ReceiveBridgeEvent(ERodinBridgeEvent Event, URodinWSServer* RodinWSServer, URodinWS* ClientRodinWS,
+        const FString& Message, ERodinWSOpCode OpCode, int32 CloseCode);
     URodinGenerationSettings* Settings() const;
 protected:
     virtual void NativeConstruct() override;
+    virtual void NativeDestruct() override;
 };
