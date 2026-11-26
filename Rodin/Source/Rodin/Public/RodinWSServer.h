@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "UObject/NoExportTypes.h"
+#include "RodinTextureSettings.h"
 #include "RodinWSServer.generated.h"
 
 class URodinWS;
@@ -228,7 +229,7 @@ public:
         FString resolution_mat, FString align_noneMode, FString ImagePath, FString polygons,
         FString modelFilePath, FString voxel_condition_cfg, FString modeGenerationExpansion,
         float height_model, float voxel_condition_weight, float pcd_condition_uncertainty, int quality,
-        bool& loadFileSuccess, bool& sendSuccess, FString& OutJson, FString& taskID);
+        bool& loadFileSuccess, bool& sendSuccess, FString& OutJson, FString& taskID, FRodinTextureSettings TextureSettings);
 
     UFUNCTION(BlueprintCallable, Category = "RodinWS|Server|BP")
     void ST_SubmitInfo_Multi(
@@ -237,7 +238,7 @@ public:
         FString resolution_mat, FString align_noneMode, TArray<FString> ImagePaths, 
         FString polygons, FString modelFilePath, FString voxel_condition_cfg, FString modeGenerationExpansion,
         float height_model, float voxel_condition_weight, float pcd_condition_uncertainty, int quality,
-        bool& loadFileSuccess, bool& sendSuccess, FString& OutJson, FString& taskID);
+        bool& loadFileSuccess, bool& sendSuccess, FString& OutJson, FString& taskID, FRodinTextureSettings TextureSettings);
 
     UFUNCTION(BlueprintCallable, Category = "RodinWS|Server|BP")
     void ST_MessageParse(const FString& JsonString, bool& endDownload, FString& modelPath);

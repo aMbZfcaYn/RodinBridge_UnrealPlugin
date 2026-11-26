@@ -43,11 +43,11 @@ namespace
         if (bMulti)
             Server->ST_SubmitInfo_Multi(TEXT("Image"), TEXT("resolution audit"), TEXT("OneClick"), !bPBR, bPBR, true, true,
                 Resolution, TEXT("Center"), {}, TEXT("Quad"), TEXT(""), TEXT("Rough"), TEXT("Default"),
-                1.0f, 1.0f, 0.1f, 18000, Loaded, Ready, Json, Id);
+                1.0f, 1.0f, 0.1f, 18000, Loaded, Ready, Json, Id, {});
         else
             Server->ST_SubmitInfo(TEXT("Image"), TEXT("resolution audit"), TEXT("OneClick"), !bPBR, bPBR, true, true,
                 Resolution, TEXT("Center"), TEXT(""), TEXT("Quad"), TEXT(""), TEXT("Rough"), TEXT("Default"),
-                1.0f, 1.0f, 0.1f, 18000, Loaded, Ready, Json, Id);
+                1.0f, 1.0f, 0.1f, 18000, Loaded, Ready, Json, Id, {});
     }
 }
 

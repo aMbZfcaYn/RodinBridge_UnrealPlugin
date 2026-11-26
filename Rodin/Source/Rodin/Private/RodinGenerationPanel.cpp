@@ -126,6 +126,40 @@ namespace
         Pin->BreakAllPinLinks();
         Call->FindPinChecked(UEdGraphSchema_K2::PN_ReturnValue)->MakeLinkTo(Pin);
     }
+    bool EnsureTextureInputs(UBlueprint* Panel, bool& bChanged, FString& Error)
+    {
+        TArray<UEdGraph*> Graphs = Panel->UbergraphPages;
+        Graphs.Append(Panel->FunctionGraphs);
+        TArray<UK2Node_CallFunction*> Submits;
+        for (UEdGraph* Graph : Graphs) for (UEdGraphNode* Node : Graph->Nodes)
+            if (auto* Call = Cast<UK2Node_CallFunction>(Node))
+                if (Call->GetFunctionName() == TEXT("ST_SubmitInfo") || Call->GetFunctionName() == TEXT("ST_SubmitInfo_Multi")) Submits.Add(Call);
+        if (Submits.Num() != 2)
+        {
+            Error = TEXT("Could not verify the Rodin texture submission endpoints."); return false;
+        }
+        const TPair<const TCHAR*, FName> Inputs[] = {
+            {TEXT("resolution_mat"), GET_FUNCTION_NAME_CHECKED(URodinTaskPanel, GenerationMaterialResolution)},
+            {TEXT("TextureSettings"), GET_FUNCTION_NAME_CHECKED(URodinTaskPanel, GenerationTextureSettings)}
+        };
+        for (auto* Submit : Submits)
+        {
+            if (!Submit->FindPin(TEXT("TextureSettings"))) Submit->ReconstructNode();
+            for (const auto& Input : Inputs)
+            {
+                UEdGraphPin* Pin = Submit->FindPin(Input.Key);
+                if (!Pin)
+                {
+                    Error = TEXT("Could not verify the Rodin texture configuration pins."); return false;
+                }
+                auto* Current = Pin->LinkedTo.Num() == 1 ? Cast<UK2Node_CallFunction>(Pin->LinkedTo[0]->GetOwningNode()) : nullptr;
+                if (Current && Current->GetFunctionName() == Input.Value) continue;
+                Getter(Submit, Input.Key, Input.Value);
+                bChanged = true;
+            }
+        }
+        return true;
+    }
     UTextBlock* Heading(UWidgetTree* Tree, const TCHAR* Text)
     {
         UTextBlock* W = Tree->ConstructWidget<UTextBlock>();
@@ -153,10 +187,15 @@ bool Apply(UBlueprint* Blueprint, FString& Error)
         {
             Error = TEXT("Rodin generation panel migration is incomplete."); return false;
         }
-        if (Tree->FindWidget(TEXT("RodinReferenceViewport_previewImg"))) return true;
         const bool WasDirty = Panel->GetOutermost()->IsDirty();
-        if (!FitReferencePreviews(Tree, Error)) return false;
-        return CompilePanel(Panel, WasDirty, Error);
+        bool bChanged = false;
+        if (!EnsureTextureInputs(Panel, bChanged, Error)) return false;
+        if (!Tree->FindWidget(TEXT("RodinReferenceViewport_previewImg")))
+        {
+            if (!FitReferencePreviews(Tree, Error)) return false;
+            bChanged = true;
+        }
+        return !bChanged || CompilePanel(Panel, WasDirty, Error);
     }
     for (const TCHAR* Name : {TEXT("ModeWindowsClick"), TEXT("A_matSelect"), TEXT("ComboBoxString"), TEXT("Submit_BTN"), TEXT("ImageText_WidgetSwitcher"), TEXT("A_controlNetPanel"), TEXT("G_None"), TEXT("G_BBox"), TEXT("G_Voxel"), TEXT("G_PointCloud"), TEXT("Switcher_image_1orMore"), TEXT("cancelBTN"), TEXT("ScrollBox_277")})
         if (!Tree->FindWidget(Name)) { Error = FString::Printf(TEXT("Required panel widget is missing: %s"), Name); return false; }
@@ -171,6 +210,8 @@ bool Apply(UBlueprint* Blueprint, FString& Error)
     if (Submits.Num() != 2 || Sends.IsEmpty()) { Error = TEXT("Could not verify Submit and WebSocket graph endpoints."); return false; }
     const bool WasDirty = Panel->GetOutermost()->IsDirty();
     Panel->ParentClass = URodinTaskPanel::StaticClass();
+    bool bTextureInputsChanged = false;
+    if (!EnsureTextureInputs(Panel, bTextureInputsChanged, Error)) return false;
     for (auto* Submit : Submits)
     {
         Getter(Submit, TEXT("modeGenerationExpansion"), GET_FUNCTION_NAME_CHECKED(URodinTaskPanel, GenerationMode));
@@ -263,7 +304,7 @@ bool Apply(UBlueprint* Blueprint, FString& Error)
     if (auto* T = Cast<UTextBlock>(Tree->FindWidget(TEXT("TextBlock_25")))) T->SetText(FText::FromString(TEXT("Raw")));
     if (auto* C = Cast<UComboBoxString>(Tree->FindWidget(TEXT("ComboBoxString"))))
     {
-        C->ClearOptions(); for (const TCHAR* Option : {TEXT("1K"), TEXT("2K"), TEXT("4K")}) C->AddOption(Option); C->SetSelectedOption(TEXT("4K"));
+        C->ClearOptions(); for (const TCHAR* Option : {TEXT("2K"), TEXT("4K")}) C->AddOption(Option); C->SetSelectedOption(TEXT("4K"));
     }
     if (!FitReferencePreviews(Tree, Error)) return false;
     return CompilePanel(Panel, WasDirty, Error);

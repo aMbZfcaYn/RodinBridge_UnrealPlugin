@@ -37,6 +37,8 @@ Both task panels support Gen-1.5, Gen-2 and Gen-2.5. New panels default to **Gen
 - **Gen-2:** Brilliant generation without a thinking-effort setting.
 - **Gen-2.5:** Extreme-Low, Low, Medium, High and Extreme-High thinking effort. Requests use `mode: "Brilliant"` and the matching `brilliant_mode` value.
 
+Gen-2.5 also supports Legacy or Native textures (with an independent Native texture mode), Off/HD/8K enhancement, and De-light. Basic and High export tiers show 2K/4K by default, 4K/8K with 8K enhancement, and 6K/12K with Native Extreme High. Extreme High forces enhancement Off. The selected tier survives mode/version changes; Gen-1.5 Fast temporarily uses 1K. The WebSocket compatibility values remain `2K` for Basic, `4K` for High, and `1K` for Fast.
+
 Raw/Quad polygon limits follow the selected version. The 10-million polygon option is available only for Gen-2.5 / Raw / Extreme-High. Switching to another version, effort or topology clears an unavailable high-polygon selection.
 
 The panel uses the same configuration for single-image, multi-image and text generation, and for webpage material/export configuration. The latest configuration sent to the webpage is recorded without image data or prompts in `Saved/Rodin/last-submitted-config.json` (generation) or `Saved/Rodin/last-export-config.json` (export).

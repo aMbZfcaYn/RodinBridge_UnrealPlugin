@@ -180,7 +180,7 @@ void URodinWSServer::ST_SubmitInfo(
     FString resolution_mat, FString align_noneMode, FString ImagePath, FString polygons,
     FString modelFilePath, FString voxel_condition_cfg, FString modeGenerationExpansion,
     float height_model, float voxel_condition_weight, float pcd_condition_uncertainty, int quality,
-    bool& loadFileSuccess, bool& sendSuccess, FString& OutJson, FString& taskID)
+    bool& loadFileSuccess, bool& sendSuccess, FString& OutJson, FString& taskID, FRodinTextureSettings TextureSettings)
 {
     TArray<FString> ImagePaths;
     if (!ImagePath.IsEmpty()) ImagePaths.Add(ImagePath);
@@ -188,7 +188,7 @@ void URodinWSServer::ST_SubmitInfo(
         bUseShaded, bUsePBR, bBypass, bTextTo, resolution_mat, align_noneMode, ImagePaths,
         polygons, modelFilePath, voxel_condition_cfg, modeGenerationExpansion,
         height_model, voxel_condition_weight, pcd_condition_uncertainty, quality,
-        loadFileSuccess, sendSuccess, OutJson, taskID);
+        loadFileSuccess, sendSuccess, OutJson, taskID, TextureSettings);
 }
 
 void URodinWSServer::ST_SubmitInfo_Multi(
@@ -197,7 +197,7 @@ void URodinWSServer::ST_SubmitInfo_Multi(
     FString resolution_mat, FString align_noneMode, TArray<FString> ImagePaths,
     FString polygons, FString modelFilePath, FString voxel_condition_cfg,
     FString modeGenerationExpansion, float height_model, float voxel_condition_weight, float pcd_condition_uncertainty, int quality,
-    bool& loadFileSuccess, bool& sendSuccess, FString& OutJson, FString& taskID)
+    bool& loadFileSuccess, bool& sendSuccess, FString& OutJson, FString& taskID, FRodinTextureSettings TextureSettings)
 {
     loadFileSuccess = true;
     sendSuccess = false;
@@ -262,6 +262,7 @@ void URodinWSServer::ST_SubmitInfo_Multi(
         Fail(GenerationError);
         return;
     }
+    RodinGeneration::ApplyTexture(*ConfigObject, modeGenerationExpansion, TextureSettings);
     ConfigObject->SetBoolField(TEXT("textTo"), bTextTo);
     ConfigObject->SetBoolField(TEXT("bypass"), bBypass);
     ConfigObject->SetStringField(TEXT("text"), prompt_partMode);

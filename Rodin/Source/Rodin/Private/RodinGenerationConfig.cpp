@@ -49,6 +49,56 @@ bool Apply(FJsonObject& Config, const FString& Mode, const FString& Polygons, in
     Config.SetNumberField(TEXT("quality"), bHighPoly ? HighPolyQuality : FMath::Clamp(Quality, MinQuality, MaxQuality(Mode, Polygons)));
     return true;
 }
+namespace
+{
+    const TCHAR* TextureModeKey = TEXT("texture_mode");
+    const TCHAR* SharpKey = TEXT("sharp_texture");
+    const TCHAR* SuperresKey = TEXT("superres_texture");
+    const TCHAR* DelightKey = TEXT("texture_delight");
+
+    const TCHAR* WireTextureMode(ERodinTextureMode Mode)
+    {
+        switch (Mode)
+        {
+        case ERodinTextureMode::ExtremeLow: return TEXT("extreme-low");
+        case ERodinTextureMode::Low: return TEXT("low");
+        case ERodinTextureMode::High: return TEXT("high");
+        case ERodinTextureMode::ExtremeHigh: return TEXT("extreme-high");
+        case ERodinTextureMode::Legacy: return TEXT("legacy");
+        default: return TEXT("medium");
+        }
+    }
+}
+
+FString ResolutionWireValue(const FString& Mode, bool bHigh)
+{
+    return Mode == TEXT("Fast") ? TEXT("1K") : bHigh ? TEXT("4K") : TEXT("2K");
+}
+
+FString ResolutionLabel(const FString& Mode, const FRodinTextureSettings& Texture, bool bHigh)
+{
+    if (IsGen25(Mode))
+    {
+        if (Texture.Mode == ERodinTextureMode::ExtremeHigh) return bHigh ? TEXT("12K") : TEXT("6K");
+        if (Texture.Enhancement == ERodinTextureEnhancement::Sharp) return bHigh ? TEXT("8K") : TEXT("4K");
+    }
+    return ResolutionWireValue(Mode, bHigh);
+}
+
+void ApplyTexture(FJsonObject& Config, const FString& Mode, const FRodinTextureSettings& Texture)
+{
+    if (!IsGen25(Mode))
+    {
+        for (const TCHAR* Key : {TextureModeKey, SharpKey, SuperresKey, DelightKey}) Config.RemoveField(Key);
+        return;
+    }
+    const bool bEnhancementAllowed = Texture.Mode != ERodinTextureMode::ExtremeHigh;
+    Config.SetStringField(TextureModeKey, WireTextureMode(Texture.Mode));
+    Config.SetBoolField(SharpKey, bEnhancementAllowed && Texture.Enhancement == ERodinTextureEnhancement::Sharp);
+    Config.SetBoolField(SuperresKey, bEnhancementAllowed && Texture.Enhancement == ERodinTextureEnhancement::HD);
+    Config.SetBoolField(DelightKey, Texture.bDelight);
+}
+
 void AuditSentMessage(const FString& Message)
 {
     TSharedPtr<FJsonObject> Root;
@@ -70,7 +120,8 @@ void AuditSentMessage(const FString& Message)
     Audit->SetStringField(TEXT("sid"), Sid);
     // Deliberately omit prompts, images, condition data, and authentication fields.
     TSharedRef<FJsonObject> SafeConfig = MakeShared<FJsonObject>();
-    for (const TCHAR* Key : {TEXT("mode"), TEXT("brilliant_mode"), TEXT("material"), TEXT("quality"), TEXT("polygons"), TEXT("tenMillion"), TEXT("type")})
+    for (const TCHAR* Key : {TEXT("mode"), TEXT("brilliant_mode"), TEXT("material"), TEXT("quality"), TEXT("polygons"), TEXT("tenMillion"), TEXT("type"),
+        TextureModeKey, SharpKey, SuperresKey, DelightKey})
         if (const TSharedPtr<FJsonValue>* Value = (*Config)->Values.Find(Key)) SafeConfig->SetField(Key, *Value);
     Audit->SetObjectField(TEXT("config"), SafeConfig);
     FString Json;

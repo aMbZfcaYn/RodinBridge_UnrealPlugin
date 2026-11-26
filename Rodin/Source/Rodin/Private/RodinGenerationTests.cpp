@@ -50,6 +50,28 @@ namespace
         if (RodinGeneration::IsLegacy(Mode)) Settings->SelectLegacyMode(Mode);
         if (RodinGeneration::IsGen25(Mode)) Settings->SelectThinkingEffort(Mode);
     }
+
+    const TCHAR* TextureKeys[] = {TEXT("texture_mode"), TEXT("sharp_texture"), TEXT("superres_texture"), TEXT("texture_delight")};
+
+    void CheckTextureConfig(FAutomationTestBase& Test, const FJsonObject& Config, const TCHAR* Mode,
+        bool bSharp = false, bool bHD = false, bool bDelight = false)
+    {
+        if (!Mode)
+        {
+            for (const TCHAR* Key : TextureKeys) Test.TestFalse(Key, Config.HasField(Key));
+            return;
+        }
+        FString ActualMode;
+        Test.TestTrue(TEXT("Texture mode is a string"), Config.TryGetStringField(TextureKeys[0], ActualMode));
+        Test.TestEqual(TEXT("Texture mode"), ActualMode, FString(Mode));
+        const bool Expected[] = {bSharp, bHD, bDelight};
+        for (int32 Index = 0; Index < UE_ARRAY_COUNT(Expected); ++Index)
+        {
+            bool bValue = false;
+            Test.TestTrue(TextureKeys[Index + 1], Config.TryGetBoolField(TextureKeys[Index + 1], bValue));
+            Test.TestEqual(TextureKeys[Index + 1], bValue, Expected[Index]);
+        }
+    }
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRodinGenerationConfigTest, "Rodin.Generation.VersionMappingAndConstraints", Flags)
@@ -90,10 +112,10 @@ bool FRodinGenerationSubmissionTest::RunTest(const FString& Parameters)
         FString Json, Id;
         if (Multi)
             Server->ST_SubmitInfo_Multi(TEXT("Image"), TEXT("offline generation audit"), TEXT("OneClick"), !PBR, PBR, true, true,
-                TEXT("4K"), TEXT("Center"), {}, TEXT("Raw"), TEXT(""), TEXT("Rough"), Mode, 1, 1, 0.1f, 18000, Loaded, Ready, Json, Id);
+                TEXT("4K"), TEXT("Center"), {}, TEXT("Raw"), TEXT(""), TEXT("Rough"), Mode, 1, 1, 0.1f, 18000, Loaded, Ready, Json, Id, {});
         else
             Server->ST_SubmitInfo(TEXT("Image"), TEXT("offline generation audit"), TEXT("Manual"), !PBR, PBR, true, true,
-                TEXT("4K"), TEXT("Center"), TEXT(""), TEXT("Raw"), TEXT(""), TEXT("Rough"), Mode, 1, 1, 0.1f, 18000, Loaded, Ready, Json, Id);
+                TEXT("4K"), TEXT("Center"), TEXT(""), TEXT("Raw"), TEXT(""), TEXT("Rough"), Mode, 1, 1, 0.1f, 18000, Loaded, Ready, Json, Id, {});
         TestTrue(TEXT("Submission constructed without send"), Ready && Loaded);
         TSharedPtr<FJsonObject> C;
         if (!TestTrue(TEXT("Parse submission"), Config(Json, C))) return false;
@@ -101,6 +123,44 @@ bool FRodinGenerationSubmissionTest::RunTest(const FString& Parameters)
         TestEqual(TEXT("Effort absent on legacy/Gen2"), C->HasField(TEXT("brilliant_mode")), RodinGeneration::IsGen25(Mode));
         TestEqual(TEXT("Material type"), C->GetObjectField(TEXT("material"))->GetArrayField(TEXT("type"))[0]->AsString(), FString(PBR ? TEXT("PBR") : TEXT("Shaded")));
         TestEqual(TEXT("Requested texture resolution"), C->GetObjectField(TEXT("material"))->GetStringField(TEXT("resolution")), FString(TEXT("4K")));
+        CheckTextureConfig(*this, *C, RodinGeneration::IsGen25(Mode) ? TEXT("medium") : nullptr);
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRodinTextureConfigTest, "Rodin.Generation.TextureModeMatrix", Flags)
+bool FRodinTextureConfigTest::RunTest(const FString& Parameters)
+{
+    const TCHAR* WireModes[] = {TEXT("extreme-low"), TEXT("low"), TEXT("medium"), TEXT("high"), TEXT("extreme-high"), TEXT("legacy")};
+    FJsonObject Json;
+    for (int32 Index = 0; Index < UE_ARRAY_COUNT(WireModes); ++Index)
+    for (ERodinTextureEnhancement Enhancement : {ERodinTextureEnhancement::Off, ERodinTextureEnhancement::HD, ERodinTextureEnhancement::Sharp})
+    for (bool bDelight : {false, true})
+    for (bool bHigh : {false, true})
+    {
+        FRodinTextureSettings Texture;
+        Texture.Mode = static_cast<ERodinTextureMode>(Index);
+        Texture.Enhancement = Enhancement;
+        Texture.bDelight = bDelight;
+        const bool bExtreme = Texture.Mode == ERodinTextureMode::ExtremeHigh;
+        const bool bSharp = !bExtreme && Enhancement == ERodinTextureEnhancement::Sharp;
+        const bool bHD = !bExtreme && Enhancement == ERodinTextureEnhancement::HD;
+        const FString Wire = bHigh ? TEXT("4K") : TEXT("2K");
+        const FString Label = bExtreme ? (bHigh ? TEXT("12K") : TEXT("6K")) : bSharp ? (bHigh ? TEXT("8K") : TEXT("4K")) : Wire;
+        for (const FString Geometry : {FString(TEXT("gen-2.5-extreme-low")), FString(TEXT("gen-2.5-extreme-high"))})
+        {
+            RodinGeneration::ApplyTexture(Json, Geometry, Texture);
+            CheckTextureConfig(*this, Json, WireModes[Index], bSharp, bHD, bDelight);
+            TestEqual(TEXT("Texture label is independent of geometry effort"), RodinGeneration::ResolutionLabel(Geometry, Texture, bHigh), Label);
+            TestEqual(TEXT("Display label does not change the wire value"), RodinGeneration::ResolutionWireValue(Geometry, bHigh), Wire);
+        }
+        RodinGeneration::ApplyTexture(Json, TEXT("Brilliant"), Texture);
+        CheckTextureConfig(*this, Json, nullptr);
+        TestEqual(TEXT("Gen-2 ignores saved texture settings"), RodinGeneration::ResolutionLabel(TEXT("Brilliant"), Texture, bHigh), Wire);
+        RodinGeneration::ApplyTexture(Json, TEXT("gen-2.5-medium"), Texture);
+        RodinGeneration::ApplyTexture(Json, TEXT("Fast"), Texture);
+        CheckTextureConfig(*this, Json, nullptr);
+        TestEqual(TEXT("Fast always uses 1K"), RodinGeneration::ResolutionLabel(TEXT("Fast"), Texture, bHigh), FString(TEXT("1K")));
     }
     return true;
 }
@@ -129,10 +189,11 @@ bool FRodinGenerationPanelTest::RunTest(const FString& Parameters)
                 if (Call->GetFunctionName() == TEXT("ST_SubmitInfo") || Call->GetFunctionName() == TEXT("ST_SubmitInfo_Multi"))
                 {
                     ++SubmitCalls;
-                    for (const TCHAR* Pin : {TEXT("modeGenerationExpansion"), TEXT("quality"), TEXT("polygons")})
+                    for (const TCHAR* Pin : {TEXT("modeGenerationExpansion"), TEXT("quality"), TEXT("polygons"), TEXT("resolution_mat"), TEXT("TextureSettings")})
                     {
                         UEdGraphPin* P = Call->FindPin(Pin);
-                        TestTrue(TEXT("Actual submission reads native configuration"), P && P->LinkedTo.Num() == 1 && P->LinkedTo[0]->GetOwningNode()->NodeComment == TEXT("Rodin.Generation.NativeConfiguration"));
+                        TestTrue(FString::Printf(TEXT("%s %s reads native %s"), Name, *Call->GetFunctionName().ToString(), Pin),
+                            P && P->LinkedTo.Num() == 1 && P->LinkedTo[0]->GetOwningNode()->NodeComment == TEXT("Rodin.Generation.NativeConfiguration"));
                     }
                 }
             }
@@ -189,6 +250,57 @@ bool FRodinGenerationPanelTest::RunTest(const FString& Parameters)
         Shaded->OnClicked.Broadcast();
         TestTrue(TEXT("Shaded cache selected"), FindFProperty<FBoolProperty>(Panel->GetClass(), TEXT("bMatShaded"))->GetPropertyValue_InContainer(Panel));
         TestEqual(TEXT("No task envelope remains unchanged"), Panel->NormalizeOutgoingMessage(TEXT("{\"type\":\"fetch_task_return\",\"task\":null}")), FString(TEXT("{\"type\":\"fetch_task_return\",\"task\":null}")));
+        auto* Family = Cast<UComboBoxString>(S->GetWidgetFromName(TEXT("RodinTextureFamily")));
+        auto* Effort = Cast<UComboBoxString>(S->GetWidgetFromName(TEXT("RodinTextureEffort")));
+        auto* Enhancement = Cast<UComboBoxString>(S->GetWidgetFromName(TEXT("RodinTextureEnhancement")));
+        auto* Delight = Cast<UCheckBox>(S->GetWidgetFromName(TEXT("RodinTextureDelight")));
+        auto* Group = S->GetWidgetFromName(TEXT("RodinTextureGroup"));
+        if (!TestTrue(TEXT("Texture controls installed in the panel"), Family && Effort && Enhancement && Delight && Group)) return false;
+        TestEqual(TEXT("Default texture family"), Family->GetSelectedOption(), FString(TEXT("Native")));
+        TestEqual(TEXT("Default texture effort"), Effort->GetSelectedOption(), FString(TEXT("Medium")));
+        Family->SetSelectedOption(TEXT("Legacy"));
+        Enhancement->SetSelectedOption(TEXT("8K"));
+        Delight->OnCheckStateChanged.Broadcast(true);
+        TestEqual(TEXT("High tier follows the new display label"), Resolution->GetSelectedOption(), FString(TEXT("8K")));
+        Resolution->SetSelectedOption(TEXT("4K"));
+        TestEqual(TEXT("4K displayed for Basic with Sharp"), Panel->GenerationMaterialResolution(), FString(TEXT("2K")));
+        TSharedPtr<FJsonObject> TextureConfig;
+        if (!TestTrue(TEXT("Parse current export settings"), Config(Panel->NormalizeOutgoingMessage(Export), TextureConfig))) return false;
+        CheckTextureConfig(*this, *TextureConfig, TEXT("legacy"), true, false, true);
+        TestEqual(TEXT("Export sends the Basic wire value"), TextureConfig->GetObjectField(TEXT("material"))->GetStringField(TEXT("resolution")), FString(TEXT("2K")));
+
+        auto* Server = NewObject<URodinWSServer>();
+        bool bLoaded = false, bReady = false;
+        FString Task, Id;
+        Server->ST_SubmitInfo_Multi(TEXT("Image"), TEXT("texture snapshot"), TEXT("Manual"), true, false, false, true,
+            Panel->GenerationMaterialResolution(), TEXT("Center"), {}, TEXT("Raw"), TEXT(""), TEXT("Rough"), Panel->GenerationMode(),
+            1, 1, 0.1f, Panel->GenerationQuality(), bLoaded, bReady, Task, Id, Panel->GenerationTextureSettings());
+        if (!TestTrue(TEXT("Task written before fetching"), bLoaded && bReady)) return false;
+        Family->SetSelectedOption(TEXT("Native"));
+        Effort->SetSelectedOption(TEXT("Extreme High"));
+        TestFalse(TEXT("Extreme High disables enhancement"), Enhancement->GetIsEnabled());
+        TestEqual(TEXT("Extreme High clears enhancement"), Enhancement->GetSelectedOption(), FString(TEXT("Off")));
+        TestEqual(TEXT("Basic Extreme High displays 6K"), Resolution->GetSelectedOption(), FString(TEXT("6K")));
+        TestEqual(TEXT("Fetch leaves submitted task intact"), Panel->NormalizeOutgoingMessage(Task), Task);
+        if (!TestTrue(TEXT("Parse submitted task"), Config(Task, TextureConfig))) return false;
+        CheckTextureConfig(*this, *TextureConfig, TEXT("legacy"), true, false, true);
+        if (!TestTrue(TEXT("Parse updated export settings"), Config(Panel->NormalizeOutgoingMessage(Export), TextureConfig))) return false;
+        CheckTextureConfig(*this, *TextureConfig, TEXT("extreme-high"), false, false, true);
+
+        S->SelectVersion(TEXT("Gen-2"));
+        TestTrue(TEXT("Gen-2 hides extra controls"), Group->GetVisibility() == ESlateVisibility::Collapsed);
+        TestEqual(TEXT("Gen-2 has two tiers"), Resolution->GetOptionCount(), 2);
+        TestEqual(TEXT("Gen-2 preserves Basic tier"), Resolution->GetSelectedOption(), FString(TEXT("2K")));
+        if (!TestTrue(TEXT("Parse Gen-2 export settings"), Config(Panel->NormalizeOutgoingMessage(Export), TextureConfig))) return false;
+        CheckTextureConfig(*this, *TextureConfig, nullptr);
+        Select(S, TEXT("Fast"));
+        TestTrue(TEXT("Gen-1.5 shows disabled extra controls"), Group->GetVisibility() == ESlateVisibility::Visible && !Group->GetIsEnabled());
+        TestFalse(TEXT("Fast resolution cannot be edited"), Resolution->GetIsEnabled());
+        S->SelectVersion(TEXT("Gen-2.5"));
+        TestEqual(TEXT("Switching back restores Basic and Extreme High"), Resolution->GetSelectedOption(), FString(TEXT("6K")));
+        Effort->SetSelectedOption(TEXT("Medium"));
+        TestEqual(TEXT("Leaving Extreme High does not restore forced-off enhancement"), Enhancement->GetSelectedOption(), FString(TEXT("Off")));
+        Resolution->SetSelectedOption(TEXT("4K"));
         if (FParse::Param(FCommandLine::Get(), TEXT("RodinRenderPanels")))
         {
             const FVector2D Size(FString(Name).Contains(TEXT("wide")) ? 1080 : 500, 1200);

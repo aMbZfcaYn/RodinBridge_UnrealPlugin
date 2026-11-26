@@ -22,6 +22,9 @@
 
 namespace
 {
+    const TArray<FString> TextureEfforts{TEXT("Extreme-Low"), TEXT("Low"), TEXT("Medium"), TEXT("High"), TEXT("Extreme High")};
+    const TArray<FString> Enhancements{TEXT("Off"), TEXT("HD"), TEXT("8K")};
+
     void StringProperty(UObject* Object, const TCHAR* Name, const FString& Value)
     {
         if (Object) if (FStrProperty* P = FindFProperty<FStrProperty>(Object->GetClass(), Name)) P->SetPropertyValue_InContainer(Object, Value);
@@ -42,9 +45,9 @@ namespace
     {
         Box->AddChildToVerticalBox(Child)->SetPadding(FMargin(0, 0, 0, Bottom));
     }
-    UComboBoxString* Combo(UWidgetTree* Tree, const TArray<FString>& Options)
+    UComboBoxString* Combo(UWidgetTree* Tree, const TArray<FString>& Options, FName Name = NAME_None)
     {
-        UComboBoxString* C = Tree->ConstructWidget<UComboBoxString>();
+        UComboBoxString* C = Tree->ConstructWidget<UComboBoxString>(UComboBoxString::StaticClass(), Name);
         for (const FString& Option : Options) C->AddOption(Option);
         RodinPanelStyle::Combo(C);
         return C;
@@ -114,6 +117,31 @@ TSharedRef<SWidget> URodinGenerationSettings::RebuildWidget()
         HighPoly->SetToolTipText(FText::FromString(TEXT("Available with Gen-2.5 / Raw / Extreme-High.")));
         Add(Body, HighPoly, 0);
         HighPoly->OnCheckStateChanged.AddDynamic(this, &URodinGenerationSettings::HighPolyChanged);
+
+        TextureGroup = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("RodinTextureGroup"));
+        Add(Body, TextureGroup, 0);
+        auto* TextureHeading = Label(WidgetTree, TEXT("TEXTURE"), 11);
+        TextureHeading->SetMargin(FMargin(0, 12, 0, 0));
+        Add(TextureGroup, TextureHeading, 8);
+        TextureFamilyCombo = Combo(WidgetTree, {TEXT("Native"), TEXT("Legacy")}, TEXT("RodinTextureFamily"));
+        TextureFamilyCombo->SetToolTipText(FText::FromString(TEXT("Texture generation mode")));
+        Add(TextureGroup, TextureFamilyCombo);
+        TextureFamilyCombo->OnSelectionChanged.AddDynamic(this, &URodinGenerationSettings::TextureFamilyChanged);
+        TextureEffortGroup = WidgetTree->ConstructWidget<UVerticalBox>();
+        Add(TextureEffortGroup, Label(WidgetTree, TEXT("Native texture mode")), 5);
+        TextureEffortCombo = Combo(WidgetTree, TextureEfforts, TEXT("RodinTextureEffort"));
+        Add(TextureEffortGroup, TextureEffortCombo, 0);
+        Add(TextureGroup, TextureEffortGroup);
+        TextureEffortCombo->OnSelectionChanged.AddDynamic(this, &URodinGenerationSettings::TextureEffortChanged);
+        Add(TextureGroup, Label(WidgetTree, TEXT("Texture enhancement")), 5);
+        EnhancementCombo = Combo(WidgetTree, Enhancements, TEXT("RodinTextureEnhancement"));
+        Add(TextureGroup, EnhancementCombo);
+        EnhancementCombo->OnSelectionChanged.AddDynamic(this, &URodinGenerationSettings::EnhancementChanged);
+        DelightCheck = WidgetTree->ConstructWidget<UCheckBox>(UCheckBox::StaticClass(), TEXT("RodinTextureDelight"));
+        DelightCheck->SetContent(Label(WidgetTree, TEXT("De-light")));
+        DelightCheck->SetToolTipText(FText::FromString(TEXT("Remove lighting from generated textures")));
+        Add(TextureGroup, DelightCheck, 0);
+        DelightCheck->OnCheckStateChanged.AddDynamic(this, &URodinGenerationSettings::DelightChanged);
     }
     TSharedRef<SWidget> Result = Super::RebuildWidget();
     Refresh();
@@ -128,6 +156,18 @@ int32 URodinGenerationSettings::Quality() const
 {
     return bTenMillion && RodinGeneration::HighPolyAvailable(Mode(), Topology) ? RodinGeneration::HighPolyQuality : StandardQuality;
 }
+FString URodinGenerationSettings::MaterialResolution() const
+{
+    return RodinGeneration::ResolutionWireValue(Mode(), bHighResolution);
+}
+FRodinTextureSettings URodinGenerationSettings::TextureSettings() const
+{
+    FRodinTextureSettings Settings;
+    Settings.Mode = bLegacyTexture ? ERodinTextureMode::Legacy : NativeTextureMode;
+    Settings.Enhancement = TextureEnhancement;
+    Settings.bDelight = bTextureDelight;
+    return Settings;
+}
 void URodinGenerationSettings::AttachPanel(UUserWidget* InPanel)
 {
     Panel = InPanel;
@@ -140,9 +180,11 @@ void URodinGenerationSettings::AttachPanel(UUserWidget* InPanel)
     {
         B->OnClicked.Clear(); B->OnClicked.AddDynamic(this, &URodinGenerationSettings::PBRClicked);
     }
-    Refresh(true);
+    if (auto* Combo = Cast<UComboBoxString>(Panel->GetWidgetFromName(TEXT("ComboBoxString"))))
+        Combo->OnSelectionChanged.AddUniqueDynamic(this, &URodinGenerationSettings::ResolutionChanged);
+    Refresh();
 }
-void URodinGenerationSettings::Refresh(bool bResetResolution)
+void URodinGenerationSettings::Refresh()
 {
     if (bRefreshing) return;
     TGuardValue<bool> Guard(bRefreshing, true);
@@ -181,6 +223,20 @@ void URodinGenerationSettings::Refresh(bool bResetResolution)
         HighPoly->SetVisibility(bHighAvailable ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
         HighPoly->SetIsChecked(bTenMillion);
     }
+    const bool bGen25 = RodinGeneration::IsGen25(CurrentMode);
+    const bool bExtreme = bGen25 && !bLegacyTexture && NativeTextureMode == ERodinTextureMode::ExtremeHigh;
+    if (bExtreme) TextureEnhancement = ERodinTextureEnhancement::Off;
+    if (TextureGroup)
+    {
+        TextureGroup->SetVisibility(Version == TEXT("Gen-2") ? ESlateVisibility::Collapsed : ESlateVisibility::Visible);
+        TextureGroup->SetIsEnabled(bGen25);
+        TextureFamilyCombo->SetSelectedIndex(bLegacyTexture ? 1 : 0);
+        TextureEffortGroup->SetVisibility(bGen25 && !bLegacyTexture ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+        TextureEffortCombo->SetSelectedIndex(static_cast<int32>(NativeTextureMode));
+        EnhancementCombo->SetSelectedIndex(static_cast<int32>(TextureEnhancement));
+        EnhancementCombo->SetIsEnabled(!bExtreme);
+        DelightCheck->SetIsChecked(bTextureDelight);
+    }
     if (!Panel) return;
     StringProperty(Panel, TEXT("Mode Generation Expansion"), CurrentMode);
     StringProperty(Panel, TEXT("Polygons"), Topology);
@@ -188,8 +244,9 @@ void URodinGenerationSettings::Refresh(bool bResetResolution)
     if (UComboBoxString* Resolution = Cast<UComboBoxString>(Panel->GetWidgetFromName(TEXT("ComboBoxString"))))
     {
         const bool bFast = CurrentMode == TEXT("Fast");
-        FString Selected = Resolution->GetSelectedOption();
-        TArray<FString> Expected = bFast ? TArray<FString>{TEXT("1K")} : Version == TEXT("Gen-1.5") ? TArray<FString>{TEXT("2K"), TEXT("4K")} : TArray<FString>{TEXT("1K"), TEXT("2K"), TEXT("4K")};
+        const FRodinTextureSettings Texture = TextureSettings();
+        TArray<FString> Expected{RodinGeneration::ResolutionLabel(CurrentMode, Texture, false)};
+        if (!bFast) Expected.Add(RodinGeneration::ResolutionLabel(CurrentMode, Texture, true));
         bool bSame = Resolution->GetOptionCount() == Expected.Num();
         for (int32 I = 0; bSame && I < Expected.Num(); ++I) bSame = Resolution->GetOptionAtIndex(I) == Expected[I];
         if (!bSame)
@@ -197,17 +254,15 @@ void URodinGenerationSettings::Refresh(bool bResetResolution)
             Resolution->ClearOptions();
             for (const FString& Option : Expected) Resolution->AddOption(Option);
         }
-        if (bFast) Selected = TEXT("1K");
-        else if (bResetResolution && Version == TEXT("Gen-2.5")) Selected = TEXT("4K");
-        if (!Expected.Contains(Selected)) Selected = Version == TEXT("Gen-2.5") ? TEXT("4K") : TEXT("2K");
-        Resolution->SetSelectedOption(Selected);
-        StringProperty(Panel, TEXT("Resolution Mat"), Selected);
+        Resolution->SetSelectedOption(Expected[!bFast && bHighResolution ? 1 : 0]);
+        Resolution->SetIsEnabled(!bFast);
+        StringProperty(Panel, TEXT("Resolution Mat"), Resolution->GetSelectedOption());
     }
 }
 void URodinGenerationSettings::SelectVersion(FString NewVersion)
 {
     if (NewVersion != TEXT("Gen-1.5") && NewVersion != TEXT("Gen-2") && NewVersion != TEXT("Gen-2.5")) return;
-    Version = NewVersion; Refresh(true);
+    Version = NewVersion; Refresh();
 }
 void URodinGenerationSettings::SelectLegacyMode(FString NewMode)
 {
@@ -254,6 +309,35 @@ void URodinGenerationSettings::SelectMaterial(bool bPBR)
 }
 void URodinGenerationSettings::ShadedClicked() { SelectMaterial(false); }
 void URodinGenerationSettings::PBRClicked() { SelectMaterial(true); }
+void URodinGenerationSettings::TextureFamilyChanged(FString Selection, ESelectInfo::Type Type)
+{
+    if (bRefreshing || !RodinGeneration::IsGen25(Mode())) return;
+    bLegacyTexture = Selection == TEXT("Legacy");
+    Refresh();
+}
+void URodinGenerationSettings::TextureEffortChanged(FString Selection, ESelectInfo::Type Type)
+{
+    if (bRefreshing || !RodinGeneration::IsGen25(Mode())) return;
+    const int32 Index = TextureEfforts.IndexOfByKey(Selection);
+    if (Index != INDEX_NONE) { NativeTextureMode = static_cast<ERodinTextureMode>(Index); Refresh(); }
+}
+void URodinGenerationSettings::EnhancementChanged(FString Selection, ESelectInfo::Type Type)
+{
+    if (bRefreshing || !RodinGeneration::IsGen25(Mode())) return;
+    const int32 Index = Enhancements.IndexOfByKey(Selection);
+    if (Index != INDEX_NONE) { TextureEnhancement = static_cast<ERodinTextureEnhancement>(Index); Refresh(); }
+}
+void URodinGenerationSettings::DelightChanged(bool bChecked)
+{
+    if (!bRefreshing && RodinGeneration::IsGen25(Mode())) bTextureDelight = bChecked;
+}
+void URodinGenerationSettings::ResolutionChanged(FString Selection, ESelectInfo::Type Type)
+{
+    if (bRefreshing || Mode() == TEXT("Fast")) return;
+    const FRodinTextureSettings Texture = TextureSettings();
+    if (Selection == RodinGeneration::ResolutionLabel(Mode(), Texture, true)) bHighResolution = true;
+    else if (Selection == RodinGeneration::ResolutionLabel(Mode(), Texture, false)) bHighResolution = false;
+}
 
 URodinGenerationSettings* URodinTaskPanel::Settings() const
 {
@@ -277,22 +361,23 @@ void URodinTaskPanel::PrepareBridgeSubmission()
 FString URodinTaskPanel::GenerationMode() const { auto* S = Settings(); return S ? S->Mode() : TEXT("gen-2.5-medium"); }
 FString URodinTaskPanel::GenerationTopology() const { auto* S = Settings(); return S ? S->Topology : TEXT("Raw"); }
 int32 URodinTaskPanel::GenerationQuality() const { auto* S = Settings(); return S ? S->Quality() : RodinGeneration::DefaultQuality; }
+FString URodinTaskPanel::GenerationMaterialResolution() const { auto* S = Settings(); return S ? S->MaterialResolution() : TEXT("4K"); }
+FRodinTextureSettings URodinTaskPanel::GenerationTextureSettings() const { auto* S = Settings(); return S ? S->TextureSettings() : FRodinTextureSettings{}; }
 FString URodinTaskPanel::NormalizeOutgoingMessage(const FString& Message) const
 {
     TSharedPtr<FJsonObject> Root;
     if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Message), Root) || !Root) return Message;
     FString Type; Root->TryGetStringField(TEXT("type"), Type);
     const TSharedPtr<FJsonObject>* Config = nullptr;
-    const TSharedPtr<FJsonObject>* Task = nullptr;
-    if (Type == TEXT("fetch_task_return") && Root->TryGetObjectField(TEXT("task"), Task)) (*Task)->TryGetObjectField(TEXT("config"), Config);
-    else if (Type == TEXT("fetch_material_config_return")) Root->TryGetObjectField(TEXT("config"), Config);
-    if (!Config) return Message;
+    // Task JSON was built at submission time, before any browser fetch or reconnect.
+    if (Type != TEXT("fetch_material_config_return") || !Root->TryGetObjectField(TEXT("config"), Config)) return Message;
     FString Error;
-    if (!RodinGeneration::Apply(**Config, GenerationMode(), GenerationTopology(), GenerationQuality(), Error)) return FString();
+    const FString Mode = GenerationMode();
+    if (!RodinGeneration::Apply(**Config, Mode, GenerationTopology(), GenerationQuality(), Error)) return FString();
+    RodinGeneration::ApplyTexture(**Config, Mode, GenerationTextureSettings());
     const TSharedPtr<FJsonObject>* Material;
     if ((*Config)->TryGetObjectField(TEXT("material"), Material))
-        if (UComboBoxString* Combo = Cast<UComboBoxString>(GetWidgetFromName(TEXT("ComboBoxString"))))
-            (*Material)->SetStringField(TEXT("resolution"), Combo->GetSelectedOption());
+        (*Material)->SetStringField(TEXT("resolution"), GenerationMaterialResolution());
     FString Result; FJsonSerializer::Serialize(Root.ToSharedRef(), TJsonWriterFactory<>::Create(&Result));
     return Result;
 }

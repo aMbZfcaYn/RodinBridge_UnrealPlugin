@@ -4,6 +4,7 @@
 #include "EditorUtilityWidget.h"
 #include "Components/ComboBoxString.h"
 #include "RodinBridgeSubsystem.h"
+#include "RodinTextureSettings.h"
 #include "RodinGenerationSettings.generated.h"
 
 class UButton;
@@ -26,9 +27,11 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Rodin") int32 StandardQuality = 18000;
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Rodin") bool bTenMillion = false;
     void AttachPanel(UUserWidget* InPanel);
-    void Refresh(bool bResetResolution = false);
+    void Refresh();
     FString Mode() const;
     int32 Quality() const;
+    FString MaterialResolution() const;
+    FRodinTextureSettings TextureSettings() const;
     UFUNCTION(BlueprintCallable, Category="Rodin") void SelectVersion(FString NewVersion);
     UFUNCTION(BlueprintCallable, Category="Rodin") void SelectLegacyMode(FString NewMode);
     UFUNCTION(BlueprintCallable, Category="Rodin") void SelectThinkingEffort(FString NewEffort);
@@ -51,6 +54,17 @@ private:
     UPROPERTY(Transient) TObjectPtr<UButton> Gen15Button;
     UPROPERTY(Transient) TObjectPtr<UButton> Gen2Button;
     UPROPERTY(Transient) TObjectPtr<UButton> Gen25Button;
+    UPROPERTY(Transient) TObjectPtr<UVerticalBox> TextureGroup;
+    UPROPERTY(Transient) TObjectPtr<UComboBoxString> TextureFamilyCombo;
+    UPROPERTY(Transient) TObjectPtr<UVerticalBox> TextureEffortGroup;
+    UPROPERTY(Transient) TObjectPtr<UComboBoxString> TextureEffortCombo;
+    UPROPERTY(Transient) TObjectPtr<UComboBoxString> EnhancementCombo;
+    UPROPERTY(Transient) TObjectPtr<UCheckBox> DelightCheck;
+    ERodinTextureMode NativeTextureMode = ERodinTextureMode::Medium;
+    ERodinTextureEnhancement TextureEnhancement = ERodinTextureEnhancement::Off;
+    bool bLegacyTexture = false;
+    bool bTextureDelight = false;
+    bool bHighResolution = true;
     bool bRefreshing = false;
     UFUNCTION() void Gen15Clicked();
     UFUNCTION() void Gen2Clicked();
@@ -63,6 +77,11 @@ private:
     UFUNCTION() void HighPolyChanged(bool bChecked);
     UFUNCTION() void ShadedClicked();
     UFUNCTION() void PBRClicked();
+    UFUNCTION() void TextureFamilyChanged(FString Selection, ESelectInfo::Type Type);
+    UFUNCTION() void TextureEffortChanged(FString Selection, ESelectInfo::Type Type);
+    UFUNCTION() void EnhancementChanged(FString Selection, ESelectInfo::Type Type);
+    UFUNCTION() void DelightChanged(bool bChecked);
+    UFUNCTION() void ResolutionChanged(FString Selection, ESelectInfo::Type Type);
     void SelectMaterial(bool bPBR);
 };
 
@@ -75,6 +94,8 @@ public:
     UFUNCTION(BlueprintPure, Category="Rodin|Generation") FString GenerationMode() const;
     UFUNCTION(BlueprintPure, Category="Rodin|Generation") FString GenerationTopology() const;
     UFUNCTION(BlueprintPure, Category="Rodin|Generation") int32 GenerationQuality() const;
+    UFUNCTION(BlueprintPure, Category="Rodin|Generation") FString GenerationMaterialResolution() const;
+    UFUNCTION(BlueprintPure, Category="Rodin|Generation") FRodinTextureSettings GenerationTextureSettings() const;
     UFUNCTION(BlueprintPure, Category="Rodin|Generation") FString NormalizeOutgoingMessage(const FString& Message) const;
     UFUNCTION(BlueprintCallable, Category="Rodin|Transport") void HandleTransportDisconnected(class URodinWS* Socket, int32 CloseCode, const FString& Reason);
     UFUNCTION(BlueprintCallable, Category="Rodin|Transport") void HandleTransportConnected(class URodinWS* Socket);
