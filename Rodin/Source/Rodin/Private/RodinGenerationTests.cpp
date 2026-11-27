@@ -138,6 +138,7 @@ bool FRodinGenerationSubmissionTest::RunTest(const FString& Parameters)
         TestTrue(TEXT("Submission constructed without send"), Ready && Loaded);
         TSharedPtr<FJsonObject> C;
         if (!TestTrue(TEXT("Parse submission"), Config(Json, C))) return false;
+        TestEqual(TEXT("Generation requests FBX"), C->GetStringField(TEXT("model")), FString(TEXT("fbx")));
         TestEqual(TEXT("Actual wire mode"), C->GetStringField(TEXT("mode")), RodinGeneration::IsGen25(Mode) ? FString(TEXT("Brilliant")) : Mode);
         TestEqual(TEXT("Effort absent on legacy/Gen2"), C->HasField(TEXT("brilliant_mode")), RodinGeneration::IsGen25(Mode));
         TestEqual(TEXT("Material type"), C->GetObjectField(TEXT("material"))->GetArrayField(TEXT("type"))[0]->AsString(), FString(PBR ? TEXT("PBR") : TEXT("Shaded")));
@@ -299,6 +300,7 @@ bool FRodinGenerationPanelTest::RunTest(const FString& Parameters)
             TSharedPtr<FJsonObject> C;
             const FString Message = Panel->NormalizeOutgoingMessage(Export);
             if (!TestTrue(TEXT("Export builds valid config"), Config(Message, C))) return false;
+            TestEqual(TEXT("Web export requests FBX"), C->GetStringField(TEXT("model")), FString(TEXT("fbx")));
             TestEqual(TEXT("Export mode equals selection"), C->GetStringField(TEXT("mode")), RodinGeneration::IsGen25(Mode) ? FString(TEXT("Brilliant")) : Mode);
             TestEqual(TEXT("Export clears stale effort"), C->HasField(TEXT("brilliant_mode")), RodinGeneration::IsGen25(Mode));
             if (RodinGeneration::IsGen25(Mode)) TestEqual(TEXT("Export effort matches selection"), C->GetStringField(TEXT("brilliant_mode")), Mode);

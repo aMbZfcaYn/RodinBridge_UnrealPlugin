@@ -4,6 +4,7 @@
 #include "RodinWSServer.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "RodinWSServerInternal.h"
+#include "RodinModelBundle.h"
 #include "Async/Async.h"
 #include "Async/TaskGraphInterfaces.h"
 #include "Misc/AutomationTest.h"
@@ -87,6 +88,41 @@ namespace
         return true;
     }
     struct FClientResult { bool Ok = false; FString Error; int64 MessageBytes = 0; };
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRodinTransportFbxBundleTest, "Rodin.Transport.FbxBundle", TransportFlags)
+bool FRodinTransportFbxBundleTest::RunTest(const FString& Parameters)
+{
+    const FString Cache = FPaths::ProjectSavedDir() / TEXT("Rodin") / FGuid::NewGuid().ToString(EGuidFormats::Digits);
+    ON_SCOPE_EXIT { IFileManager::Get().DeleteDirectory(*Cache, false, true); };
+    const FString Message = TEXT(R"json({"type":"send_model","data":{"files":[
+        {"filename":"shaded.png","format":"png","content":"data:image/png;base64,AQ=="},
+        {"filename":"base_basic_shaded.fbx","format":"fbx","content":"data:model/fbx;base64,Ag=="},
+        {"filename":"Walk.fbx","format":"fbx","content":"Aw=="}
+    ]}})json");
+    FString Manifest, Error;
+    if (!TestTrue(TEXT("Save every supported file"), RodinModelBundle::Save(Message, Cache, Manifest, Error))) return false;
+    TestEqual(TEXT("Return a transfer manifest"), FPaths::GetExtension(Manifest), FString(TEXT("rodinbundle")));
+    const FString Folder = FPaths::GetPath(Manifest);
+    TArray<uint8> Bytes;
+    int32 Expected = 0;
+    for (const TCHAR* Name : {TEXT("shaded.png"), TEXT("base_basic_shaded.fbx"), TEXT("Walk.fbx")})
+    {
+        ++Expected;
+        if (TestTrue(TEXT("Preserve filename and payload"), FFileHelper::LoadFileToArray(Bytes, *(Folder / Name)) && Bytes.Num() == 1))
+            TestEqual(TEXT("Decoded file content"), int32(Bytes[0]), Expected);
+    }
+    FString SecondManifest;
+    TestTrue(TEXT("A repeated transfer gets its own cache"), RodinModelBundle::Save(Message, Cache, SecondManifest, Error) && SecondManifest != Manifest);
+    const FString Invalid = Message.Replace(TEXT("Aw=="), TEXT("!bad"));
+    TestFalse(TEXT("A corrupt second FBX fails the transfer"), RodinModelBundle::Save(Invalid, Cache, SecondManifest, Error));
+    TestTrue(TEXT("Report offending filename"), Error.Contains(TEXT("Walk.fbx")) && SecondManifest.IsEmpty());
+    TArray<FString> Directories;
+    IFileManager::Get().FindFiles(Directories, *(Cache / TEXT("*")), false, true);
+    TestEqual(TEXT("No partial files are retained"), Directories.Num(), 2);
+    const FString Traversal = Message.Replace(TEXT("Walk.fbx"), TEXT("../Walk.fbx"));
+    TestFalse(TEXT("Reject filenames outside the transfer folder"), RodinModelBundle::Save(Traversal, Cache, SecondManifest, Error));
+    return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRodinTransportPanelTest, "Rodin.Transport.PanelLimitsAndRecovery", TransportFlags)

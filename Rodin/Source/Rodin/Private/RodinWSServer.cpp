@@ -15,10 +15,10 @@
 #include "Serialization/JsonSerializer.h"
 #include "Dom/JsonObject.h"
 #include "RodinWSServerInternal.h"
+#include "RodinModelBundle.h"
 #include "Http.h"
 #include "Interfaces/IHttpRequest.h"
 #include "Interfaces/IHttpResponse.h"
-#include "Misc/DateTime.h"
 #include "DesktopPlatformModule.h"
 #include "Components/StaticMeshComponent.h"
 #include "GameFramework/Actor.h"
@@ -241,6 +241,7 @@ void URodinWSServer::ST_SubmitInfo_Multi(
 
     TSharedPtr<FJsonObject> ConfigObject = MakeShareable(new FJsonObject);
     ConfigObject->SetStringField(TEXT("type"), mode_windowsClick);
+    ConfigObject->SetStringField(TEXT("model"), RodinGeneration::ModelFormat);
 
     TSharedPtr<FJsonObject> MaterialObject = MakeShareable(new FJsonObject);
     TArray<TSharedPtr<FJsonValue>> TypeArray;
@@ -337,84 +338,9 @@ void URodinWSServer::ST_SubmitInfo_Multi(
 
 void URodinWSServer::ST_MessageParse(const FString& JsonString, bool& endDownload, FString& modelPath)
 {
-	endDownload = false;
-    modelPath.Reset();
-    const double ParseStarted = FPlatformTime::Seconds();
-
-	TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(JsonString);
-	TSharedPtr<FJsonObject> JsonObject;
-
-	if (!FJsonSerializer::Deserialize(Reader, JsonObject) || !JsonObject.IsValid())
-	{
-		UE_LOG(LogTemp, Error, TEXT("Failed to parse JSON."));
-		return;
-	}
-
-	const TSharedPtr<FJsonObject>* DataObject;
-	if (!JsonObject->TryGetObjectField(TEXT("data"), DataObject))
-	{
-		UE_LOG(LogTemp, Error, TEXT("Missing 'data' field."));
-		return;
-	}
-
-	const TArray<TSharedPtr<FJsonValue>>* FilesArray;
-	if (!(*DataObject)->TryGetArrayField(TEXT("files"), FilesArray) || FilesArray->Num() == 0)
-	{
-		UE_LOG(LogTemp, Error, TEXT("Missing or empty 'files' array."));
-		return;
-	}
-
-	const TSharedPtr<FJsonObject>* FileObject;
-	if (!(*FilesArray)[0]->TryGetObject(FileObject))
-	{
-		UE_LOG(LogTemp, Error, TEXT("Invalid file object."));
-		return;
-	}
-
-	FDateTime Now = FDateTime::Now();
-	FString Filename = FString::Printf(TEXT("%02d%02d%02d%02d%02d.usdz"),
-		Now.GetMonth(), Now.GetDay(), Now.GetHour(), Now.GetMinute(), Now.GetSecond());
-
-    FString Content;
-    if (!(*FileObject)->TryGetStringField(TEXT("content"), Content) || Content.IsEmpty())
-    {
-        UE_LOG(LogTemp, Error, TEXT("Model file content is missing or empty."));
-        return;
-    }
-    // Release parsed JSON before decoding the large base64 field.
-    JsonObject.Reset();
-    Reader = TJsonReaderFactory<>::Create(TEXT(""));
-
-	const FString Base64Prefix = TEXT("data:model/usdz;base64,");
-	if (Content.StartsWith(Base64Prefix))
-	{
-		Content.RightChopInline(Base64Prefix.Len(), EAllowShrinking::No);
-	}
-
-	TArray<uint8> DecodedBytes;
-	if (!FBase64::Decode(Content, DecodedBytes))
-	{
-		UE_LOG(LogTemp, Error, TEXT("Base64 decoding failed."));
-		return;
-	}
-
-    Content.Empty();
-	FString SaveDir = FPaths::ProjectSavedDir() / TEXT("Models");
-	IFileManager::Get().MakeDirectory(*SaveDir, true);
-
-	FString SavePath = SaveDir / Filename;
-
-	if (FFileHelper::SaveArrayToFile(DecodedBytes, *SavePath))
-	{
-		UE_LOG(LogTemp, Log, TEXT("Model saved to: %s (%d decoded bytes; parse/decode/save %.3f s)"),
-            *SavePath, DecodedBytes.Num(), FPlatformTime::Seconds() - ParseStarted);
-		endDownload = true;
-		modelPath = SavePath;
-	}
-	else
-	{
-		UE_LOG(LogTemp, Error, TEXT("Failed to save model file."));
-	}
+    FString Error;
+    endDownload = RodinModelBundle::Save(JsonString, FPaths::ProjectSavedDir() / TEXT("Models"), modelPath, Error);
+    if (!endDownload) UE_LOG(LogTemp, Warning, TEXT("Rodin transfer failed: %s"), *Error);
 }
 void URodinWSServer::BP_actorSize(AActor* TargetActor, float& sizeX, float& sizeY, float& sizeZ)
 {

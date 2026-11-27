@@ -61,7 +61,7 @@ Current packages are in `.build/releases/UE5.5.4-Win64/`, `.build/releases/UE5.7
 
 To rebuild and validate a release, run `tools/Build-Release.ps1 -EngineRoot "<engine directory>"`. Builds and isolated test projects stay under `.build/work`; historical output is under `.build/archive`.
 
-Returned models are imported into the Unreal asset path `/Game/RodinBridge`, independent of the project's filesystem path. Model source paths are quoted safely, including spaces and Unicode. Import failure and empty actor selection stop placement and restore the panel for retry.
+The bridge requests FBX for generation and webpage exports. Returned models are imported into `/Game/RodinBridge` with their accompanying textures. A rigged FBX can contain multiple takes, and separate animation FBX files in the same transfer are imported on the main mesh’s skeleton. Each imported take becomes its own Animation Sequence. Legacy USDZ replies continue to use the USD importer. Model source paths are quoted safely, including spaces and Unicode. Import failure and empty actor selection stop placement and restore the panel for retry.
 
 ### Basic Usage
 

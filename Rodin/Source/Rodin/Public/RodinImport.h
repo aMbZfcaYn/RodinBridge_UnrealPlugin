@@ -17,4 +17,11 @@ public:
     UFUNCTION(BlueprintCallable, Category="Rodin|Import")
     static UAnimSequence* CopyAnimationToMesh(UAnimSequence* Source, USkeletalMesh* Mesh);
     UFUNCTION(BlueprintPure, Category="Rodin|Import") static bool HasSelectedActor();
+    UFUNCTION(BlueprintCallable, Category="Rodin|Import")
+    static bool InspectFbx(const FString& Filename, bool& bHasMesh, bool& bHasSkin, TArray<FString>& Takes,
+        FName& WrappedRoot, double& WrapperScale);
+    UFUNCTION(BlueprintCallable, Category="Rodin|Import")
+    static bool RestoreFbxRootScale(UAnimSequence* Sequence, FName WrappedRoot, double WrapperScale);
+    UFUNCTION(BlueprintCallable, Category="Rodin|Import") static void SetTransferError(const FString& Error);
+    static FString ConsumeTransferError();
 };

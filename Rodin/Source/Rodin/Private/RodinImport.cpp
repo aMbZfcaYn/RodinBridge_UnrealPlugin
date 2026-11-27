@@ -1,6 +1,8 @@
 #include "RodinImport.h"
 #include "Animation/AnimSequence.h"
 #include "Animation/Skeleton.h"
+#include "Animation/AnimData/IAnimationDataController.h"
+#include "Animation/AnimData/IAnimationDataModel.h"
 #include "AssetToolsModule.h"
 #include "Editor.h"
 #include "Engine/Selection.h"
@@ -8,8 +10,19 @@
 #include "GameFramework/Actor.h"
 #include "Dom/JsonValue.h"
 #include "Misc/PackageName.h"
+#include "Misc/Paths.h"
 #include "Modules/ModuleManager.h"
 #include "Serialization/JsonSerializer.h"
+
+namespace { FString TransferError; }
+
+void URodinImport::SetTransferError(const FString& Error) { TransferError = Error; }
+FString URodinImport::ConsumeTransferError()
+{
+    FString Error = MoveTemp(TransferError);
+    TransferError.Reset();
+    return Error;
+}
 
 FString URodinImport::DestinationPath() { return TEXT("/Game/RodinBridge"); }
 FString URodinImport::BuildImportCommand(const FString& ModelFile)
@@ -19,6 +32,10 @@ FString URodinImport::BuildImportCommand(const FString& ModelFile)
     TArray<TSharedPtr<FJsonValue>> Paths{MakeShared<FJsonValueString>(ModelFile)};
     FString Quoted;
     FJsonSerializer::Serialize(Paths, TJsonWriterFactory<>::Create(&Quoted));
+    const FString Extension = FPaths::GetExtension(ModelFile).ToLower();
+    if (Extension == TEXT("fbx") || Extension == TEXT("rodinbundle"))
+        return FString::Printf(TEXT("from rodin_fbx_import import import_transfer\nasset_paths = import_transfer(%s[0], '%s')\n"), *Quoted, *DestinationPath());
+
     return FString::Printf(TEXT("import unreal\nimport os\nROOT_LAYER_FILENAME = %s[0]\nDESTINATION_CONTENT_PATH = '%s'\n"), *Quoted, *DestinationPath()) + TEXT(R"PY(
 if not os.path.isfile(ROOT_LAYER_FILENAME):
     raise RuntimeError('Rodin model file does not exist: ' + ROOT_LAYER_FILENAME)
@@ -49,6 +66,44 @@ except Exception as error:
 unreal.log('Rodin USD import succeeded: ' + str(len(asset_paths)) + ' assets in ' + DESTINATION_CONTENT_PATH)
 )PY");
 }
+bool URodinImport::RestoreFbxRootScale(UAnimSequence* Sequence, FName WrappedRoot, double WrapperScale)
+{
+    if (!Sequence || !Sequence->GetSkeleton() || WrappedRoot.IsNone() ||
+        !FMath::IsFinite(WrapperScale) || WrapperScale <= UE_SMALL_NUMBER || FMath::IsNearlyEqual(WrapperScale, 1.0)) return false;
+    const FReferenceSkeleton& Skeleton = Sequence->GetSkeleton()->GetReferenceSkeleton();
+    if (Skeleton.GetRawBoneNum() == 0 || Skeleton.GetBoneName(0) != WrappedRoot) return false;
+
+    const IAnimationDataModel* Model = Sequence->GetDataModel();
+    if (!Model || !Model->IsValidBoneTrackName(WrappedRoot)) return false;
+    const FVector ReferenceScale = Skeleton.GetRawRefBonePose()[0].GetScale3D();
+    TArray<FTransform> Keys;
+    Model->GetBoneTrackTransforms(WrappedRoot, Keys);
+    if (Keys.IsEmpty()) return false;
+
+    // Match the size of the missing wrapper to the bind pose for every key.
+    // This also skips clips that the importer already scaled or we repaired before.
+    for (const FTransform& Key : Keys)
+        if (!(Key.GetScale3D() * WrapperScale).Equals(ReferenceScale, ReferenceScale.GetAbsMax() * 0.005)) return false;
+
+    TArray<FVector> Positions, Scales;
+    TArray<FQuat> Rotations;
+    Positions.Reserve(Keys.Num());
+    Rotations.Reserve(Keys.Num());
+    Scales.Reserve(Keys.Num());
+    for (const FTransform& Key : Keys)
+    {
+        Positions.Add(Key.GetTranslation() * WrapperScale);
+        Rotations.Add(Key.GetRotation());
+        Scales.Add(Key.GetScale3D() * WrapperScale);
+    }
+    IAnimationDataController& Controller = Sequence->GetController();
+    if (!Controller.SetBoneTrackKeys(WrappedRoot, Positions, Rotations, Scales)) return false;
+    Sequence->MarkPackageDirty();
+    UE_LOG(LogTemp, Log, TEXT("Rodin restored FBX wrapper scale %g on %s (%s)."),
+        WrapperScale, *Sequence->GetName(), *WrappedRoot.ToString());
+    return true;
+}
+
 UAnimSequence* URodinImport::CopyAnimationToMesh(UAnimSequence* Source, USkeletalMesh* Mesh)
 {
     USkeleton* SourceSkeleton = Source ? Source->GetSkeleton() : nullptr;

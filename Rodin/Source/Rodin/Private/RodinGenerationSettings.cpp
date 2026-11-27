@@ -1,4 +1,5 @@
 #include "RodinGenerationSettings.h"
+#include "RodinImport.h"
 #include "RodinGenerationConfig.h"
 #include "RodinPanelStyle.h"
 #include "RodinTransport.h"
@@ -468,6 +469,7 @@ FString URodinTaskPanel::NormalizeOutgoingMessage(const FString& Message) const
     const FString Mode = GenerationMode();
     if (!RodinGeneration::Apply(**Config, Mode, GenerationTopology(), GenerationQuality(), Error)) return FString();
     RodinGeneration::ApplyTexture(**Config, Mode, GenerationTextureSettings());
+    (*Config)->SetStringField(TEXT("model"), RodinGeneration::ModelFormat);
     const TSharedPtr<FJsonObject>* Material;
     if ((*Config)->TryGetObjectField(TEXT("material"), Material))
         (*Material)->SetStringField(TEXT("resolution"), GenerationMaterialResolution());
@@ -509,8 +511,11 @@ void URodinTaskPanel::HandleImportFailure()
     SetIsEnabled(true);
     if (UWidget* Submit = GetWidgetFromName(TEXT("Submit_BTN"))) Submit->SetIsEnabled(true);
     if (UWidget* Cancel = GetWidgetFromName(TEXT("cancelBTN"))) Cancel->SetVisibility(ESlateVisibility::Hidden);
+    const FString Error = URodinImport::ConsumeTransferError();
     if (auto* Label = Cast<UTextBlock>(GetWidgetFromName(TEXT("TaskQueue"))))
-        Label->SetText(FText::FromString(TEXT("Model import or placement failed. Check the log, then export the completed asset to retry.")));
+        Label->SetText(FText::FromString(Error.IsEmpty()
+            ? TEXT("Model import or placement failed. Check the log, then export the completed asset to retry.")
+            : FString::Printf(TEXT("Model import failed: %s"), *Error)));
     if (auto* Label = Cast<UTextBlock>(GetWidgetFromName(TEXT("TaskQueue_Time")))) Label->SetText(FText::GetEmpty());
     UE_LOG(LogTemp, Warning, TEXT("Rodin import/placement stopped safely. No empty actor selection was accessed."));
 }

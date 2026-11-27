@@ -57,6 +57,7 @@ public class Rodin : ModuleRules
 
         if (Target.Type == TargetRules.TargetType.Editor)
         {
+            AddEngineThirdPartyPrivateStaticDependencies(Target, "FBX");
             PublicDependencyModuleNames.AddRange(new string[] {
                 "Blutility",
                 "EditorSubsystem",

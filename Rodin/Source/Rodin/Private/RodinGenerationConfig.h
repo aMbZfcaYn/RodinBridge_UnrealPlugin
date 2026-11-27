@@ -5,6 +5,7 @@ class FJsonObject;
 
 namespace RodinGeneration
 {
+    constexpr const TCHAR* ModelFormat = TEXT("fbx");
     constexpr int32 MinQuality = 1000;
     constexpr int32 DefaultQuality = 18000;
     constexpr int32 HighPolyQuality = 10000000;
