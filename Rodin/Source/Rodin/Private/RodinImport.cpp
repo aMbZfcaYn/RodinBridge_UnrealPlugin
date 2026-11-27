@@ -1,8 +1,14 @@
 #include "RodinImport.h"
+#include "Animation/AnimSequence.h"
+#include "Animation/Skeleton.h"
+#include "AssetToolsModule.h"
 #include "Editor.h"
 #include "Engine/Selection.h"
+#include "Engine/SkeletalMesh.h"
 #include "GameFramework/Actor.h"
 #include "Dom/JsonValue.h"
+#include "Misc/PackageName.h"
+#include "Modules/ModuleManager.h"
 #include "Serialization/JsonSerializer.h"
 
 FString URodinImport::DestinationPath() { return TEXT("/Game/RodinBridge"); }
@@ -34,9 +40,46 @@ unreal.AssetToolsHelpers.get_asset_tools().import_asset_tasks([task])
 asset_paths = list(task.get_editor_property('imported_object_paths'))
 if not asset_paths:
     raise RuntimeError('Rodin USD import produced no assets in ' + DESTINATION_CONTENT_PATH)
+try:
+    if any(isinstance(asset, unreal.SkeletalMesh) for asset in task.get_objects()):
+        from rodin_usd_animations import import_additional_animations
+        asset_paths += import_additional_animations(ROOT_LAYER_FILENAME, task.get_objects())
+except Exception as error:
+    unreal.log_warning('Rodin could not import additional skeletal animations: ' + str(error))
 unreal.log('Rodin USD import succeeded: ' + str(len(asset_paths)) + ' assets in ' + DESTINATION_CONTENT_PATH)
 )PY");
 }
+UAnimSequence* URodinImport::CopyAnimationToMesh(UAnimSequence* Source, USkeletalMesh* Mesh)
+{
+    USkeleton* SourceSkeleton = Source ? Source->GetSkeleton() : nullptr;
+    USkeleton* TargetSkeleton = Mesh ? Mesh->GetSkeleton() : nullptr;
+    if (!SourceSkeleton || !TargetSkeleton) return nullptr;
+
+    // A clip from the same USD skin can share the original skeleton only if the
+    // bone hierarchy matches. Bone indices are used by the imported tracks.
+    const FReferenceSkeleton& SourceBones = SourceSkeleton->GetReferenceSkeleton();
+    const FReferenceSkeleton& TargetBones = TargetSkeleton->GetReferenceSkeleton();
+    if (SourceBones.GetNum() != TargetBones.GetNum()) return nullptr;
+    for (int32 Index = 0; Index < SourceBones.GetNum(); ++Index)
+    {
+        if (SourceBones.GetBoneName(Index) != TargetBones.GetBoneName(Index) ||
+            SourceBones.GetParentIndex(Index) != TargetBones.GetParentIndex(Index)) return nullptr;
+    }
+
+    IAssetTools& AssetTools = FModuleManager::LoadModuleChecked<FAssetToolsModule>(TEXT("AssetTools")).Get();
+    const FString Folder = FPackageName::GetLongPackagePath(Mesh->GetOutermost()->GetName());
+    FString PackageName, UniqueName;
+    AssetTools.CreateUniqueAssetName(Folder / Source->GetName(), TEXT(""), PackageName, UniqueName);
+    UAnimSequence* Result = Cast<UAnimSequence>(AssetTools.DuplicateAsset(UniqueName, Folder, Source));
+    if (Result)
+    {
+        Result->SetSkeleton(TargetSkeleton);
+        Result->SetPreviewMesh(Mesh);
+        Result->MarkPackageDirty();
+    }
+    return Result;
+}
+
 bool URodinImport::HasSelectedActor()
 {
     USelection* Selection = GEditor ? GEditor->GetSelectedActors() : nullptr;

@@ -81,6 +81,7 @@ private:
     UFUNCTION() void TextureEffortChanged(FString Selection, ESelectInfo::Type Type);
     UFUNCTION() void EnhancementChanged(FString Selection, ESelectInfo::Type Type);
     UFUNCTION() void DelightChanged(bool bChecked);
+    UFUNCTION() void WorkflowChanged(FString Selection, ESelectInfo::Type Type);
     UFUNCTION() void ResolutionChanged(FString Selection, ESelectInfo::Type Type);
     void SelectMaterial(bool bPBR);
 };
@@ -96,6 +97,10 @@ public:
     UFUNCTION(BlueprintPure, Category="Rodin|Generation") int32 GenerationQuality() const;
     UFUNCTION(BlueprintPure, Category="Rodin|Generation") FString GenerationMaterialResolution() const;
     UFUNCTION(BlueprintPure, Category="Rodin|Generation") FRodinTextureSettings GenerationTextureSettings() const;
+    UFUNCTION(BlueprintPure, Category="Rodin|Input") bool IsSingleReferenceSelected() const;
+    UFUNCTION(BlueprintPure, Category="Rodin|Input") bool HasSelectedReference() const;
+    UFUNCTION(BlueprintCallable, Category="Rodin|UI")
+    void StyleChoices(UButton* First, UButton* Second, UButton* Third, UButton* Fourth, UButton* Selected);
     UFUNCTION(BlueprintPure, Category="Rodin|Generation") FString NormalizeOutgoingMessage(const FString& Message) const;
     UFUNCTION(BlueprintCallable, Category="Rodin|Transport") void HandleTransportDisconnected(class URodinWS* Socket, int32 CloseCode, const FString& Reason);
     UFUNCTION(BlueprintCallable, Category="Rodin|Transport") void HandleTransportConnected(class URodinWS* Socket);
@@ -108,4 +113,8 @@ public:
 protected:
     virtual void NativeConstruct() override;
     virtual void NativeDestruct() override;
+private:
+    UFUNCTION() void SelectSingleReference();
+    UFUNCTION() void SelectMultiReference();
+    void SelectReferenceMode(bool bSingle);
 };

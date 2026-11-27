@@ -4,7 +4,9 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "Blueprint/WidgetTree.h"
+#include "Components/Button.h"
 #include "Components/Image.h"
+#include "Components/TextBlock.h"
 #include "Components/ScaleBox.h"
 #include "Components/ScrollBox.h"
 #include "Components/SizeBox.h"
@@ -80,10 +82,33 @@ bool FRodinReferencePreviewTest::RunTest(const FString& Parameters)
         if (!TestNotNull(TEXT("Reference switcher"), Switcher)) return false;
         auto* Preview = Cast<USizeBox>(Switcher->GetParent());
         if (!TestNotNull(TEXT("Reference container"), Preview)) return false;
-        TestFalse(TEXT("Reference area has no shared fixed height"), Preview->IsHeightOverride());
+        TestTrue(TEXT("Reference area reserves the same height in both modes"), Preview->IsHeightOverride());
+        auto* SingleButton = Cast<UButton>(Panel->GetWidgetFromName(TEXT("Button_213")));
+        auto* MultiButton = Cast<UButton>(Panel->GetWidgetFromName(TEXT("switchImg_BTN")));
+        UWidget* ControlNet = Panel->GetWidgetFromName(TEXT("G_None"));
+        auto* SingleAction = Cast<UButton>(Panel->GetWidgetFromName(TEXT("Button_image")));
+        auto* MultiAction = Cast<UButton>(Panel->GetWidgetFromName(TEXT("Button_1_image_0")));
+        auto* SingleCaption = Cast<UTextBlock>(Panel->GetWidgetFromName(TEXT("imageInfo")));
+        auto* MultiCaption = Cast<UTextBlock>(Panel->GetWidgetFromName(TEXT("imageInfoText_0")));
+        if (!TestTrue(TEXT("Reference mode controls exist"), SingleButton && MultiButton && ControlNet &&
+            SingleAction && MultiAction && SingleCaption && MultiCaption)) return false;
+        TestTrue(TEXT("Both previews show the same empty caption"), SingleCaption->GetText().EqualTo(MultiCaption->GetText()));
+        auto* SingleImage = Cast<UImage>(Panel->GetWidgetFromName(TEXT("previewImg")));
+        auto* MultiImage = Cast<UImage>(Panel->GetWidgetFromName(TEXT("previewImg_0")));
+        if (!TestTrue(TEXT("Primary reference image widgets exist"), SingleImage && MultiImage)) return false;
+        TestTrue(TEXT("Both previews show the same placeholder"),
+            SingleImage->GetBrush().GetResourceObject() == MultiImage->GetBrush().GetResourceObject());
         auto* MultiPreview = Cast<UScrollBox>(Panel->GetWidgetFromName(TEXT("preview_ScrollBox")));
         if (!TestNotNull(TEXT("Multi image scrolling"), MultiPreview)) return false;
         TestEqual(TEXT("Both panel layouts scroll references horizontally"), MultiPreview->GetOrientation(), Orient_Horizontal);
+        MultiButton->OnClicked.Broadcast();
+        MultiPreview->SetScrollOffset(192.f);
+        MultiButton->OnClicked.Broadcast();
+        TestEqual(TEXT("Re-clicking the active Multi-view option keeps the scroll position"), MultiPreview->GetScrollOffset(), 192.f);
+        SingleButton->OnClicked.Broadcast();
+        MultiButton->OnClicked.Broadcast();
+        TestEqual(TEXT("Returning to Multi-view aligns the first card with Single Image"), MultiPreview->GetScrollOffset(), 0.f);
+        SingleButton->OnClicked.Broadcast();
         TArray<UWidget*> Before, After;
         Panel->WidgetTree->GetAllWidgets(Before);
         TestTrue(TEXT("Repeated migration"), RodinGenerationPanel::Apply(BP, Error));
@@ -101,7 +126,6 @@ bool FRodinReferencePreviewTest::RunTest(const FString& Parameters)
                 auto* Fit = Cast<UScaleBox>(Image->GetParent());
                 if (!TestNotNull(TEXT("Every reference has an aspect fit container"), Fit)) return false;
                 TestEqual(TEXT("Full image fits without cropping"), Fit->GetStretch(), EStretch::ScaleToFit);
-                Image->GetParent()->GetParent()->GetParent()->SetVisibility(ESlateVisibility::Visible);
                 if (Texture) Image->SetBrushFromTexture(Texture);
                 // Match the Blueprint's large proportional brush, which exposed the old height squeeze.
                 FSlateBrush Brush = Image->GetBrush();
@@ -109,44 +133,67 @@ bool FRodinReferencePreviewTest::RunTest(const FString& Parameters)
                     777.f * Sizes[Shape].Y / FMath::Max(Sizes[Shape].X, Sizes[Shape].Y));
                 Image->SetBrush(Brush);
             }
-            for (float Width : {320.f, 500.f, 1080.f}) for (int32 Mode = 0; Mode < 2; ++Mode)
+            for (float Width : {320.f, 500.f, 1080.f})
             {
-                const FString Context = FString::Printf(TEXT("%s/%s/%.0f/%s"), Name, Shapes[Shape], Width, Mode ? TEXT("multi") : TEXT("single"));
-                Switcher->SetActiveWidgetIndex(Mode);
-                const FVector2D Size(Width, 1200);
-                if (bRender)
+                FVector2D SinglePosition, SingleActionPosition, SingleCaptionPosition, SingleControlNetPosition;
+                for (int32 Mode = 0; Mode < 2; ++Mode)
                 {
-                    FWidgetRenderer Renderer(false);
-                    UTextureRenderTarget2D* Target = Renderer.DrawWidget(Slate, Size);
-                    Renderer.DrawWidget(Target, Slate, Size, 0.f); // Settle ScaleBox's cached scale.
-                    FlushRenderingCommands();
-                    TArray<FColor> Pixels;
-                    FReadSurfaceDataFlags ReadFlags; ReadFlags.SetLinearToGamma(false);
-                    if (!TestNotNull(TEXT("Rendered panel"), Target) ||
-                        !TestTrue(TEXT("Read preview pixels"), Target->GameThread_GetRenderTargetResource()->ReadPixels(Pixels, ReadFlags))) return false;
-                    TArray64<uint8> PNG;
-                    FImageUtils::PNGCompressImageArray(int32(Size.X), int32(Size.Y), Pixels, PNG);
-                    const FString Dir = FPaths::ProjectSavedDir() / TEXT("RodinReferencePreviews");
-                    IFileManager::Get().MakeDirectory(*Dir, true);
-                    const FString File = FString::Printf(TEXT("%s-%s-%.0f-%s.png"), Name, Shapes[Shape], Width, Mode ? TEXT("multi") : TEXT("single"));
-                    TestTrue(TEXT("Save preview screenshot"), FFileHelper::SaveArrayToFile(PNG, *(Dir / File)));
-                }
-                Slate->SlatePrepass(1.f);
-                TMap<const SWidget*, FGeometry> Geometries;
-                CollectGeometry(Slate, FGeometry::MakeRoot(Size, FSlateLayoutTransform()), Geometries);
-                for (int32 Index = Mode ? 1 : 0; Index < (Mode ? UE_ARRAY_COUNT(ImageNames) : 1); ++Index)
-                {
-                    auto* Image = CastChecked<UImage>(Panel->GetWidgetFromName(ImageNames[Index]));
-                    const FGeometry* ImageGeometry = Geometries.Find(Image->GetCachedWidget().Get());
-                    const FGeometry* FitGeometry = Geometries.Find(Image->GetParent()->GetCachedWidget().Get());
-                    if (!TestNotNull(Context + TEXT(" image arranged"), ImageGeometry) || !TestNotNull(Context + TEXT(" viewport arranged"), FitGeometry)) return false;
-                    const FVector2D ImageSize = ImageGeometry->GetAbsoluteSize();
-                    const FVector2D FitSize = FitGeometry->GetAbsoluteSize();
-                    const float Aspect = float(Sizes[Shape].X) / Sizes[Shape].Y;
-                    TestTrue(Context + TEXT(" preserves image aspect"), ImageSize.Y > 0 && FMath::IsNearlyEqual(float(ImageSize.X / ImageSize.Y), Aspect, 0.001f));
-                    TestTrue(Context + TEXT(" complete image inside viewport"), ImageSize.X <= FitSize.X + 1 && ImageSize.Y <= FitSize.Y + 1);
-                    if (Index != 0) TestTrue(Context + TEXT(" thumbnail stays 128px square"), FMath::IsNearlyEqual(float(FitSize.X), 128.f, 1.f) && FMath::IsNearlyEqual(float(FitSize.Y), 128.f, 1.f));
-                    if (Index == 0 && Width >= 500) TestTrue(Context + TEXT(" useful single image height"), FitSize.Y >= 279);
+                    const FString Context = FString::Printf(TEXT("%s/%s/%.0f/%s"), Name, Shapes[Shape], Width, Mode ? TEXT("multi") : TEXT("single"));
+                    (Mode ? MultiButton : SingleButton)->OnClicked.Broadcast();
+                    TestEqual(Context + TEXT(" selects the intended preview"), Panel->IsSingleReferenceSelected(), Mode == 0);
+                    const FVector2D Size(Width, 1200);
+                    if (bRender)
+                    {
+                        FWidgetRenderer Renderer(false);
+                        UTextureRenderTarget2D* Target = Renderer.DrawWidget(Slate, Size);
+                        Renderer.DrawWidget(Target, Slate, Size, 0.f); // Settle ScaleBox's cached scale.
+                        FlushRenderingCommands();
+                        TArray<FColor> Pixels;
+                        FReadSurfaceDataFlags ReadFlags; ReadFlags.SetLinearToGamma(false);
+                        if (!TestNotNull(TEXT("Rendered panel"), Target) ||
+                            !TestTrue(TEXT("Read preview pixels"), Target->GameThread_GetRenderTargetResource()->ReadPixels(Pixels, ReadFlags))) return false;
+                        TArray64<uint8> PNG;
+                        FImageUtils::PNGCompressImageArray(int32(Size.X), int32(Size.Y), Pixels, PNG);
+                        const FString Dir = FPaths::ProjectSavedDir() / TEXT("RodinReferencePreviews");
+                        IFileManager::Get().MakeDirectory(*Dir, true);
+                        const FString File = FString::Printf(TEXT("%s-%s-%.0f-%s.png"), Name, Shapes[Shape], Width, Mode ? TEXT("multi") : TEXT("single"));
+                        TestTrue(TEXT("Save preview screenshot"), FFileHelper::SaveArrayToFile(PNG, *(Dir / File)));
+                    }
+                    Slate->SlatePrepass(1.f);
+                    TMap<const SWidget*, FGeometry> Geometries;
+                    CollectGeometry(Slate, FGeometry::MakeRoot(Size, FSlateLayoutTransform()), Geometries);
+                    const auto* ControlNetGeometry = Geometries.Find(ControlNet->GetCachedWidget().Get());
+                    const auto* ActionGeometry = Geometries.Find((Mode ? MultiAction : SingleAction)->GetCachedWidget().Get());
+                    const auto* CaptionGeometry = Geometries.Find((Mode ? MultiCaption : SingleCaption)->GetCachedWidget().Get());
+                    if (!TestTrue(Context + TEXT(" preview controls are arranged"), ControlNetGeometry && ActionGeometry && CaptionGeometry)) return false;
+                    if (Mode == 0)
+                    {
+                        SingleControlNetPosition = ControlNetGeometry->GetAbsolutePosition();
+                        SingleActionPosition = ActionGeometry->GetAbsolutePosition();
+                        SingleCaptionPosition = CaptionGeometry->GetAbsolutePosition();
+                    }
+                    else
+                    {
+                        TestTrue(Context + TEXT(" ControlNet stays in place"), SingleControlNetPosition.Equals(ControlNetGeometry->GetAbsolutePosition(), 0.1));
+                        TestTrue(Context + TEXT(" select button stays in place"), SingleActionPosition.Equals(ActionGeometry->GetAbsolutePosition(), 0.1));
+                        TestTrue(Context + TEXT(" caption stays in place"), SingleCaptionPosition.Equals(CaptionGeometry->GetAbsolutePosition(), 0.1));
+                    }
+                    for (int32 Index = Mode ? 1 : 0; Index < (Mode ? UE_ARRAY_COUNT(ImageNames) : 1); ++Index)
+                    {
+                        auto* Image = CastChecked<UImage>(Panel->GetWidgetFromName(ImageNames[Index]));
+                        const FGeometry* ImageGeometry = Geometries.Find(Image->GetCachedWidget().Get());
+                        const FGeometry* FitGeometry = Geometries.Find(Image->GetParent()->GetCachedWidget().Get());
+                        if (!TestNotNull(Context + TEXT(" image arranged"), ImageGeometry) || !TestNotNull(Context + TEXT(" viewport arranged"), FitGeometry)) return false;
+                        const FVector2D ImageSize = ImageGeometry->GetAbsoluteSize();
+                        const FVector2D FitSize = FitGeometry->GetAbsoluteSize();
+                        const float Aspect = float(Sizes[Shape].X) / Sizes[Shape].Y;
+                        TestTrue(Context + TEXT(" preserves image aspect"), ImageSize.Y > 0 && FMath::IsNearlyEqual(float(ImageSize.X / ImageSize.Y), Aspect, 0.001f));
+                        TestTrue(Context + TEXT(" complete image inside viewport"), ImageSize.X <= FitSize.X + 1 && ImageSize.Y <= FitSize.Y + 1);
+                        TestTrue(Context + TEXT(" thumbnail stays 128px square"), FitSize.Equals(FVector2D(128, 128), 0.1));
+                        if (Index == 0) SinglePosition = FitGeometry->GetAbsolutePosition();
+                        else if (Index == 1)
+                            TestTrue(Context + TEXT(" first thumbnail stays in place"), SinglePosition.Equals(FitGeometry->GetAbsolutePosition(), 0.1));
+                    }
                 }
             }
         }

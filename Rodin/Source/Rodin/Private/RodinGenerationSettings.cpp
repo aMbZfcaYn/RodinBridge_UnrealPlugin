@@ -11,11 +11,13 @@
 #include "Components/CheckBox.h"
 #include "Components/HorizontalBox.h"
 #include "Components/HorizontalBoxSlot.h"
+#include "Components/ScrollBox.h"
 #include "Components/Slider.h"
 #include "Components/SpinBox.h"
 #include "Components/TextBlock.h"
 #include "Components/VerticalBox.h"
 #include "Components/VerticalBoxSlot.h"
+#include "Components/WidgetSwitcher.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonSerializer.h"
 #include "UObject/UnrealType.h"
@@ -24,6 +26,23 @@ namespace
 {
     const TArray<FString> TextureEfforts{TEXT("Extreme-Low"), TEXT("Low"), TEXT("Medium"), TEXT("High"), TEXT("Extreme High")};
     const TArray<FString> Enhancements{TEXT("Off"), TEXT("HD"), TEXT("8K")};
+
+    UButton* FindButton(const UUserWidget* Widget, const TCHAR* Name)
+    {
+        return Cast<UButton>(Widget->GetWidgetFromName(Name));
+    }
+
+    bool ReadBool(const UObject* Object, const TCHAR* Name)
+    {
+        const FBoolProperty* Property = FindFProperty<FBoolProperty>(Object->GetClass(), Name);
+        return Property && Property->GetPropertyValue_InContainer(Object);
+    }
+
+    FString ReadString(const UObject* Object, const TCHAR* Name)
+    {
+        const FStrProperty* Property = FindFProperty<FStrProperty>(Object->GetClass(), Name);
+        return Property ? Property->GetPropertyValue_InContainer(Object) : FString();
+    }
 
     void StringProperty(UObject* Object, const TCHAR* Name, const FString& Value)
     {
@@ -55,14 +74,12 @@ namespace
     UButton* VersionButton(UWidgetTree* Tree, UHorizontalBox* Row, const FString& Text)
     {
         UButton* B = Tree->ConstructWidget<UButton>();
-        B->SetStyle(RodinPanelStyle::Button());
         B->SetContent(Label(Tree, Text, 13));
         auto* Slot = Row->AddChildToHorizontalBox(B);
         Slot->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
         Slot->SetPadding(FMargin(0, 0, 5, 0));
         B->SetToolTipText(FText::FromString(Text + TEXT(" generation")));
-        B->SetBackgroundColor(FLinearColor(0.11f, 0.13f, 0.17f));
-        B->SetRenderScale(FVector2D(1, 1));
+        CastChecked<UTextBlock>(B->GetContent())->SetColorAndOpacity(RodinPanelStyle::ChoiceText);
         return B;
     }
 }
@@ -182,6 +199,15 @@ void URodinGenerationSettings::AttachPanel(UUserWidget* InPanel)
     }
     if (auto* Combo = Cast<UComboBoxString>(Panel->GetWidgetFromName(TEXT("ComboBoxString"))))
         Combo->OnSelectionChanged.AddUniqueDynamic(this, &URodinGenerationSettings::ResolutionChanged);
+    if (auto* Workflow = Cast<UComboBoxString>(Panel->GetWidgetFromName(TEXT("ModeWindowsClick"))))
+        Workflow->OnSelectionChanged.AddUniqueDynamic(this, &URodinGenerationSettings::WorkflowChanged);
+    const bool bPBR = ReadBool(Panel, TEXT("bMatPBR"));
+    RodinPanelStyle::SetChoice(FindButton(Panel, TEXT("mat_PBR_BTN")), bPBR);
+    RodinPanelStyle::SetChoice(FindButton(Panel, TEXT("mat_Shaded_BTN")), !bPBR);
+    Refresh();
+}
+void URodinGenerationSettings::WorkflowChanged(FString Selection, ESelectInfo::Type Type)
+{
     Refresh();
 }
 void URodinGenerationSettings::Refresh()
@@ -202,10 +228,9 @@ void URodinGenerationSettings::Refresh()
         EffortCombo->SetSelectedIndex(Index);
     }
     if (TopologyCombo) TopologyCombo->SetSelectedOption(Topology);
-    const FLinearColor Active(0.1f, 0.43f, 0.72f), Inactive(0.11f, 0.13f, 0.17f);
-    if (Gen15Button) Gen15Button->SetBackgroundColor(Version == TEXT("Gen-1.5") ? Active : Inactive);
-    if (Gen2Button) Gen2Button->SetBackgroundColor(Version == TEXT("Gen-2") ? Active : Inactive);
-    if (Gen25Button) Gen25Button->SetBackgroundColor(Version == TEXT("Gen-2.5") ? Active : Inactive);
+    RodinPanelStyle::SetChoice(Gen15Button, Version == TEXT("Gen-1.5"));
+    RodinPanelStyle::SetChoice(Gen2Button, Version == TEXT("Gen-2"));
+    RodinPanelStyle::SetChoice(Gen25Button, Version == TEXT("Gen-2.5"));
     if (QualityInput)
     {
         QualityInput->SetMaxValue(bTenMillion ? RodinGeneration::HighPolyQuality : Maximum);
@@ -223,12 +248,16 @@ void URodinGenerationSettings::Refresh()
         HighPoly->SetVisibility(bHighAvailable ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
         HighPoly->SetIsChecked(bTenMillion);
     }
+    const auto* Workflow = Panel ? Cast<UComboBoxString>(Panel->GetWidgetFromName(TEXT("ModeWindowsClick"))) : nullptr;
+    const bool bManual = Workflow && Workflow->GetSelectedOption() == TEXT("Manual");
+    if (UWidget* Material = Panel ? Panel->GetWidgetFromName(TEXT("RodinMaterialGroup")) : nullptr)
+        Material->SetVisibility(bManual ? ESlateVisibility::Collapsed : ESlateVisibility::Visible);
     const bool bGen25 = RodinGeneration::IsGen25(CurrentMode);
     const bool bExtreme = bGen25 && !bLegacyTexture && NativeTextureMode == ERodinTextureMode::ExtremeHigh;
     if (bExtreme) TextureEnhancement = ERodinTextureEnhancement::Off;
     if (TextureGroup)
     {
-        TextureGroup->SetVisibility(Version == TEXT("Gen-2") ? ESlateVisibility::Collapsed : ESlateVisibility::Visible);
+        TextureGroup->SetVisibility(bManual || Version == TEXT("Gen-2") ? ESlateVisibility::Collapsed : ESlateVisibility::Visible);
         TextureGroup->SetIsEnabled(bGen25);
         TextureFamilyCombo->SetSelectedIndex(bLegacyTexture ? 1 : 0);
         TextureEffortGroup->SetVisibility(bGen25 && !bLegacyTexture ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
@@ -302,9 +331,8 @@ void URodinGenerationSettings::SelectMaterial(bool bPBR)
     if (!Panel) return;
     BoolProperty(Panel, TEXT("bMatShaded"), !bPBR); BoolProperty(Panel, TEXT("bMatPBR"), bPBR);
     StringProperty(Panel, TEXT("Type Mat"), bPBR ? TEXT("[\"PBR\"]") : TEXT("[\"Shaded\"]"));
-    const FLinearColor Active(0.1f, 0.43f, 0.72f), Inactive(0.11f, 0.13f, 0.17f);
-    if (UButton* B = Cast<UButton>(Panel->GetWidgetFromName(TEXT("mat_Shaded_BTN")))) B->SetBackgroundColor(bPBR ? Inactive : Active);
-    if (UButton* B = Cast<UButton>(Panel->GetWidgetFromName(TEXT("mat_PBR_BTN")))) B->SetBackgroundColor(bPBR ? Active : Inactive);
+    RodinPanelStyle::SetChoice(FindButton(Panel, TEXT("mat_Shaded_BTN")), !bPBR);
+    RodinPanelStyle::SetChoice(FindButton(Panel, TEXT("mat_PBR_BTN")), bPBR);
     Refresh();
 }
 void URodinGenerationSettings::ShadedClicked() { SelectMaterial(false); }
@@ -343,10 +371,75 @@ URodinGenerationSettings* URodinTaskPanel::Settings() const
 {
     return Cast<URodinGenerationSettings>(GetWidgetFromName(TEXT("RodinGenerationSettings")));
 }
+void URodinTaskPanel::StyleChoices(UButton* First, UButton* Second, UButton* Third, UButton* Fourth, UButton* Selected)
+{
+    for (UButton* Button : {First, Second, Third, Fourth})
+    {
+        RodinPanelStyle::SetChoice(Button, Button == Selected);
+    }
+}
+
+bool URodinTaskPanel::IsSingleReferenceSelected() const
+{
+    const auto* Switcher = Cast<UWidgetSwitcher>(GetWidgetFromName(TEXT("Switcher_image_1orMore")));
+    return !Switcher || Switcher->GetActiveWidget() == GetWidgetFromName(TEXT("A_imagePreview"));
+}
+
+bool URodinTaskPanel::HasSelectedReference() const
+{
+    if (IsSingleReferenceSelected()) return !ReadString(this, TEXT("Image Path")).IsEmpty();
+    const auto* Paths = FindFProperty<FMapProperty>(GetClass(), TEXT("Image Path_list_0"));
+    const auto* PathValue = Paths ? CastField<FStrProperty>(Paths->ValueProp) : nullptr;
+    if (!PathValue) return false;
+    const FScriptMapHelper MultiPaths(Paths, Paths->ContainerPtrToValuePtr<void>(this));
+    for (FScriptMapHelper::FIterator It(MultiPaths); It; ++It)
+    {
+        if (!PathValue->GetPropertyValue(MultiPaths.GetValuePtr(It)).IsEmpty()) return true;
+    }
+    return false;
+}
+
+void URodinTaskPanel::SelectReferenceMode(bool bSingle)
+{
+    if (auto* Switcher = Cast<UWidgetSwitcher>(GetWidgetFromName(TEXT("Switcher_image_1orMore"))))
+    {
+        UWidget* Page = GetWidgetFromName(bSingle ? TEXT("A_imagePreview") : TEXT("ScaleBox_148"));
+        if (Page && Switcher->GetActiveWidget() != Page)
+        {
+            if (!bSingle)
+            {
+                // Match the first card's position in Single Image when returning from a scrolled strip.
+                if (auto* Strip = Cast<UScrollBox>(GetWidgetFromName(TEXT("preview_ScrollBox"))))
+                    Strip->SetScrollOffset(0.f);
+            }
+            Switcher->SetActiveWidget(Page);
+        }
+    }
+    RodinPanelStyle::SetChoice(FindButton(this, TEXT("Button_213")), bSingle);
+    RodinPanelStyle::SetChoice(FindButton(this, TEXT("switchImg_BTN")), !bSingle);
+}
+
+void URodinTaskPanel::SelectSingleReference() { SelectReferenceMode(true); }
+void URodinTaskPanel::SelectMultiReference() { SelectReferenceMode(false); }
+
 void URodinTaskPanel::NativeConstruct()
 {
     Super::NativeConstruct();
     if (URodinGenerationSettings* S = Settings()) S->AttachPanel(this);
+    if (auto* Single = FindButton(this, TEXT("Button_213")))
+        Single->OnClicked.AddUniqueDynamic(this, &URodinTaskPanel::SelectSingleReference);
+    if (auto* Multi = FindButton(this, TEXT("switchImg_BTN")))
+        Multi->OnClicked.AddUniqueDynamic(this, &URodinTaskPanel::SelectMultiReference);
+    SelectReferenceMode(IsSingleReferenceSelected());
+
+    const bool bText = ReadBool(this, TEXT("Text To?"));
+    RodinPanelStyle::SetChoice(FindButton(this, TEXT("image_BBOX_BTN")), !bText);
+    RodinPanelStyle::SetChoice(FindButton(this, TEXT("text_BBOX_BTN")), bText);
+    const FString Condition = ReadString(this, TEXT("Mode Control Net"));
+    RodinPanelStyle::SetChoice(FindButton(this, TEXT("G_None")), Condition.IsEmpty() || Condition == TEXT("Image"));
+    RodinPanelStyle::SetChoice(FindButton(this, TEXT("G_BBox")), Condition == TEXT("bbox"));
+    RodinPanelStyle::SetChoice(FindButton(this, TEXT("G_Voxel")), Condition == TEXT("voxel"));
+    RodinPanelStyle::SetChoice(FindButton(this, TEXT("G_PointCloud")), Condition == TEXT("pointCloud"));
     if (auto* Bridge = GEditor ? GEditor->GetEditorSubsystem<URodinBridgeSubsystem>() : nullptr) Bridge->RegisterPanel(this);
 }
 void URodinTaskPanel::NativeDestruct()

@@ -1,6 +1,7 @@
 #include "RodinGenerationConfig.h"
 #include "RodinGenerationPanel.h"
 #include "RodinGenerationSettings.h"
+#include "RodinPanelStyle.h"
 #include "RodinWSServer.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
@@ -8,6 +9,9 @@
 #include "Components/Button.h"
 #include "Components/ComboBoxString.h"
 #include "Components/SpinBox.h"
+#include "Components/TextBlock.h"
+#include "Components/VerticalBox.h"
+#include "Components/WidgetSwitcher.h"
 #include "Components/CheckBox.h"
 #include "Dom/JsonObject.h"
 #include "Editor.h"
@@ -52,6 +56,21 @@ namespace
     }
 
     const TCHAR* TextureKeys[] = {TEXT("texture_mode"), TEXT("sharp_texture"), TEXT("superres_texture"), TEXT("texture_delight")};
+
+    void CheckChoiceGroup(FAutomationTestBase& Test, URodinTaskPanel* Panel,
+        std::initializer_list<const TCHAR*> Choices, const TCHAR* Selected)
+    {
+        for (const TCHAR* Name : Choices)
+        {
+            auto* Button = Cast<UButton>(Panel->GetWidgetFromName(Name));
+            if (!Test.TestNotNull(Name, Button)) continue;
+            const bool bSelected = FCString::Strcmp(Name, Selected) == 0;
+            Test.TestEqual(FString(Name) + TEXT(" background"), Button->GetBackgroundColor(),
+                bSelected ? RodinPanelStyle::SelectedChoice : RodinPanelStyle::UnselectedChoice);
+            Test.TestEqual(FString(Name) + TEXT(" opaque content"), Button->GetColorAndOpacity(), FLinearColor::White);
+            Test.TestTrue(FString(Name) + TEXT(" enabled"), Button->GetIsEnabled());
+        }
+    }
 
     void CheckTextureConfig(FAutomationTestBase& Test, const FJsonObject& Config, const TCHAR* Mode,
         bool bSharp = false, bool bHD = false, bool bDelight = false)
@@ -213,6 +232,65 @@ bool FRodinGenerationPanelTest::RunTest(const FString& Parameters)
         TestEqual(TEXT("Default version"), S->Version, FString(TEXT("Gen-2.5")));
         TestEqual(TEXT("Default effort"), Panel->GenerationMode(), FString(TEXT("gen-2.5-medium")));
         TestEqual(TEXT("Default resolution"), Resolution->GetSelectedOption(), FString(TEXT("4K")));
+        auto* Workflow = Cast<UComboBoxString>(Panel->GetWidgetFromName(TEXT("ModeWindowsClick")));
+        auto* MaterialGroup = Cast<UVerticalBox>(Panel->GetWidgetFromName(TEXT("RodinMaterialGroup")));
+        auto* Options = Cast<UVerticalBox>(S->GetParent());
+        if (!TestTrue(TEXT("Workflow and material group are in the generation column"),
+            Options && Workflow && MaterialGroup && Workflow->GetParent() == Options && MaterialGroup->GetParent() == Options)) return false;
+        TestTrue(TEXT("Workflow precedes texture and generation controls"), Options->GetChildIndex(Workflow) < Options->GetChildIndex(S));
+        TestTrue(TEXT("Material row is in the collapsible group"), Panel->GetWidgetFromName(TEXT("A_matSelect"))->GetParent() == MaterialGroup);
+
+        auto* Single = Cast<UButton>(Panel->GetWidgetFromName(TEXT("Button_213")));
+        auto* Multi = Cast<UButton>(Panel->GetWidgetFromName(TEXT("switchImg_BTN")));
+        auto* SingleLabel = Cast<UTextBlock>(Panel->GetWidgetFromName(TEXT("Text_LoadImage")));
+        if (!TestTrue(TEXT("Image mode controls exist"), Single && Multi && SingleLabel)) return false;
+        auto* SinglePath = FindFProperty<FStrProperty>(Panel->GetClass(), TEXT("Image Path"));
+        auto* MultiPaths = FindFProperty<FMapProperty>(Panel->GetClass(), TEXT("Image Path_list_0"));
+        if (!TestTrue(TEXT("Legacy per-mode image inputs exist"), SinglePath && MultiPaths)) return false;
+        FScriptMapHelper Paths(MultiPaths, MultiPaths->ContainerPtrToValuePtr<void>(Panel));
+        int32 Key = 0;
+        FString MultiPath = TEXT("multi.png");
+        FString EmptyPath;
+        Single->OnClicked.Broadcast();
+        TestTrue(TEXT("Single button selects the single preview"), Panel->IsSingleReferenceSelected());
+        TestFalse(TEXT("Empty single preview is not ready to submit"), Panel->HasSelectedReference());
+        SinglePath->SetPropertyValue_InContainer(Panel, TEXT("single.png"));
+        CheckChoiceGroup(*this, Panel, {TEXT("Button_213"), TEXT("switchImg_BTN")}, TEXT("Button_213"));
+        for (int32 Click = 0; Click < 2; ++Click)
+        {
+            Multi->OnClicked.Broadcast();
+            TestFalse(TEXT("Re-clicking Multi-view keeps multi selected"), Panel->IsSingleReferenceSelected());
+            TestFalse(TEXT("An image in the single slot does not satisfy Multi-view"), Panel->HasSelectedReference());
+        }
+        Paths.AddPair(&Key, &EmptyPath);
+        TestFalse(TEXT("An empty multi slot is not ready to submit"), Panel->HasSelectedReference());
+        Paths.AddPair(&Key, &MultiPath);
+        TestTrue(TEXT("Multi-view uses its own image paths"), Panel->HasSelectedReference());
+        CheckChoiceGroup(*this, Panel, {TEXT("Button_213"), TEXT("switchImg_BTN")}, TEXT("switchImg_BTN"));
+        for (int32 Click = 0; Click < 2; ++Click)
+        {
+            Single->OnClicked.Broadcast();
+            TestTrue(TEXT("Re-clicking Single Image keeps single selected"), Panel->IsSingleReferenceSelected());
+            TestTrue(TEXT("Returning to Single Image preserves its input"), Panel->HasSelectedReference());
+        }
+        SinglePath->SetPropertyValue_InContainer(Panel, FString());
+        TestFalse(TEXT("Multi-view paths do not satisfy Single Image"), Panel->HasSelectedReference());
+        Multi->OnClicked.Broadcast();
+        TestTrue(TEXT("Returning to Multi-view preserves its input"), Panel->HasSelectedReference());
+        Paths.EmptyValues();
+        Single->OnClicked.Broadcast();
+        TestEqual(TEXT("Single Image label is fixed"), SingleLabel->GetText().ToString(), FString(TEXT("Single Image")));
+
+        const auto CheckLegacyButtons = [&](std::initializer_list<const TCHAR*> Choices, const TCHAR* Selected)
+        {
+            if (auto* Button = Cast<UButton>(Panel->GetWidgetFromName(Selected))) Button->OnClicked.Broadcast();
+            CheckChoiceGroup(*this, Panel, Choices, Selected);
+        };
+        CheckLegacyButtons({TEXT("image_BBOX_BTN"), TEXT("text_BBOX_BTN")}, TEXT("text_BBOX_BTN"));
+        CheckLegacyButtons({TEXT("image_BBOX_BTN"), TEXT("text_BBOX_BTN")}, TEXT("image_BBOX_BTN"));
+        for (const TCHAR* NameChoice : {TEXT("G_BBox"), TEXT("G_Voxel"), TEXT("G_PointCloud"), TEXT("G_None")})
+            CheckLegacyButtons({TEXT("G_None"), TEXT("G_BBox"), TEXT("G_Voxel"), TEXT("G_PointCloud")}, NameChoice);
+
         const FString Export = TEXT("{\"type\":\"fetch_material_config_return\",\"config\":{\"mode\":\"Fast\",\"brilliant_mode\":\"stale\",\"material\":{\"type\":[\"Shaded\"],\"resolution\":\"1K\"}}}");
         TArray<TSharedPtr<FJsonValue>> ModeEvidence;
         for (const FString& Mode : Modes())
@@ -245,9 +323,11 @@ bool FRodinGenerationPanelTest::RunTest(const FString& Parameters)
         auto* PBR = Cast<UButton>(Panel->GetWidgetFromName(TEXT("mat_PBR_BTN")));
         auto* Shaded = Cast<UButton>(Panel->GetWidgetFromName(TEXT("mat_Shaded_BTN")));
         PBR->OnClicked.Broadcast();
+        CheckChoiceGroup(*this, Panel, {TEXT("mat_PBR_BTN"), TEXT("mat_Shaded_BTN")}, TEXT("mat_PBR_BTN"));
         TestTrue(TEXT("PBR cache selected"), FindFProperty<FBoolProperty>(Panel->GetClass(), TEXT("bMatPBR"))->GetPropertyValue_InContainer(Panel));
         TestEqual(TEXT("Material switch preserves 4K"), Resolution->GetSelectedOption(), FString(TEXT("4K")));
         Shaded->OnClicked.Broadcast();
+        CheckChoiceGroup(*this, Panel, {TEXT("mat_PBR_BTN"), TEXT("mat_Shaded_BTN")}, TEXT("mat_Shaded_BTN"));
         TestTrue(TEXT("Shaded cache selected"), FindFProperty<FBoolProperty>(Panel->GetClass(), TEXT("bMatShaded"))->GetPropertyValue_InContainer(Panel));
         TestEqual(TEXT("No task envelope remains unchanged"), Panel->NormalizeOutgoingMessage(TEXT("{\"type\":\"fetch_task_return\",\"task\":null}")), FString(TEXT("{\"type\":\"fetch_task_return\",\"task\":null}")));
         auto* Family = Cast<UComboBoxString>(S->GetWidgetFromName(TEXT("RodinTextureFamily")));
@@ -264,6 +344,25 @@ bool FRodinGenerationPanelTest::RunTest(const FString& Parameters)
         TestEqual(TEXT("High tier follows the new display label"), Resolution->GetSelectedOption(), FString(TEXT("8K")));
         Resolution->SetSelectedOption(TEXT("4K"));
         TestEqual(TEXT("4K displayed for Basic with Sharp"), Panel->GenerationMaterialResolution(), FString(TEXT("2K")));
+        Workflow->SetSelectedOption(TEXT("Manual"));
+        TestEqual(TEXT("Manual removes the entire material and resolution row"), MaterialGroup->GetVisibility(), ESlateVisibility::Collapsed);
+        TestEqual(TEXT("Manual removes the Gen-2.5 texture heading and controls"), Group->GetVisibility(), ESlateVisibility::Collapsed);
+        TestTrue(TEXT("Manual keeps geometry controls"), S->IsVisible());
+        auto* WorkflowState = FindFProperty<FStrProperty>(Panel->GetClass(), TEXT("Mode Windows Click"));
+        if (!TestNotNull(TEXT("Workflow submission state"), WorkflowState)) return false;
+        TestEqual(TEXT("Manual reaches the legacy submission state"), WorkflowState->GetPropertyValue_InContainer(Panel), FString(TEXT("Manual")));
+        S->SelectVersion(TEXT("Gen-1.5"));
+        TestEqual(TEXT("Manual keeps Gen-1.5 texture controls collapsed"), Group->GetVisibility(), ESlateVisibility::Collapsed);
+        S->SelectVersion(TEXT("Gen-2"));
+        TestEqual(TEXT("Manual keeps Gen-2 material controls collapsed"), MaterialGroup->GetVisibility(), ESlateVisibility::Collapsed);
+        S->SelectVersion(TEXT("Gen-2.5"));
+        Workflow->SetSelectedOption(TEXT("OneClick"));
+        TestEqual(TEXT("OneClick restores material controls"), MaterialGroup->GetVisibility(), ESlateVisibility::Visible);
+        TestEqual(TEXT("OneClick restores texture controls"), Group->GetVisibility(), ESlateVisibility::Visible);
+        TestEqual(TEXT("OneClick restores texture family"), Family->GetSelectedOption(), FString(TEXT("Legacy")));
+        TestEqual(TEXT("OneClick restores enhancement"), Enhancement->GetSelectedOption(), FString(TEXT("8K")));
+        TestTrue(TEXT("OneClick restores De-light"), Delight->IsChecked());
+        TestEqual(TEXT("OneClick restores the chosen resolution tier"), Resolution->GetSelectedOption(), FString(TEXT("4K")));
         TSharedPtr<FJsonObject> TextureConfig;
         if (!TestTrue(TEXT("Parse current export settings"), Config(Panel->NormalizeOutgoingMessage(Export), TextureConfig))) return false;
         CheckTextureConfig(*this, *TextureConfig, TEXT("legacy"), true, false, true);
@@ -304,17 +403,23 @@ bool FRodinGenerationPanelTest::RunTest(const FString& Parameters)
         if (FParse::Param(FCommandLine::Get(), TEXT("RodinRenderPanels")))
         {
             const FVector2D Size(FString(Name).Contains(TEXT("wide")) ? 1080 : 500, 1200);
-            FWidgetRenderer Renderer(true);
-            UTextureRenderTarget2D* Target = Renderer.DrawWidget(Slate, Size);
-            FlushRenderingCommands();
-            TArray<FColor> Pixels;
-            FReadSurfaceDataFlags ReadFlags; ReadFlags.SetLinearToGamma(false);
-            if (TestNotNull(TEXT("Panel rendering target"), Target) && TestTrue(TEXT("Read panel pixels"), Target->GameThread_GetRenderTargetResource()->ReadPixels(Pixels, ReadFlags)))
+            for (const TCHAR* WorkflowName : {TEXT("OneClick"), TEXT("Manual")})
             {
-                TArray64<uint8> PNG;
-                FImageUtils::PNGCompressImageArray(int32(Size.X), int32(Size.Y), Pixels, PNG);
-                FString Dir = FPaths::ProjectSavedDir() / TEXT("RodinPanelPreviews"); IFileManager::Get().MakeDirectory(*Dir, true);
-                TestTrue(TEXT("Save panel screenshot"), FFileHelper::SaveArrayToFile(PNG, *(Dir / (FString(Name) + TEXT(".png")))));
+                Workflow->SetSelectedOption(WorkflowName);
+                (FString(WorkflowName) == TEXT("Manual") ? Multi : Single)->OnClicked.Broadcast();
+                FWidgetRenderer Renderer(false);
+                UTextureRenderTarget2D* Target = Renderer.DrawWidget(Slate, Size);
+                if (Target) Renderer.DrawWidget(Target, Slate, Size, 0.f);
+                FlushRenderingCommands();
+                TArray<FColor> Pixels;
+                FReadSurfaceDataFlags ReadFlags; ReadFlags.SetLinearToGamma(false);
+                if (TestNotNull(TEXT("Panel rendering target"), Target) && TestTrue(TEXT("Read panel pixels"), Target->GameThread_GetRenderTargetResource()->ReadPixels(Pixels, ReadFlags)))
+                {
+                    TArray64<uint8> PNG;
+                    FImageUtils::PNGCompressImageArray(int32(Size.X), int32(Size.Y), Pixels, PNG);
+                    FString Dir = FPaths::ProjectSavedDir() / TEXT("RodinPanelPreviews"); IFileManager::Get().MakeDirectory(*Dir, true);
+                    TestTrue(TEXT("Save panel screenshot"), FFileHelper::SaveArrayToFile(PNG, *(Dir / (FString::Printf(TEXT("%s-%s.png"), Name, WorkflowName)))));
+                }
             }
         }
         auto Item = MakeShared<FJsonObject>(); Item->SetStringField(TEXT("panel"), Name); Item->SetArrayField(TEXT("modes"), ModeEvidence); PanelEvidence.Add(MakeShared<FJsonValueObject>(Item));

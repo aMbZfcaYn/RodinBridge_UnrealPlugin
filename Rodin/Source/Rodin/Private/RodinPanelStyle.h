@@ -1,4 +1,5 @@
 #pragma once
+#include "Components/Button.h"
 #include "Components/ComboBoxString.h"
 #include "Brushes/SlateRoundedBoxBrush.h"
 #include "UObject/UnrealType.h"
@@ -19,6 +20,22 @@ namespace RodinPanelStyle
         S.SetNormalPadding(FMargin(10,8)); S.SetPressedPadding(FMargin(10,8));
         return S;
     }
+    inline const FLinearColor SelectedChoice(0.1f, 0.43f, 0.72f);
+    inline const FLinearColor UnselectedChoice(0.11f, 0.13f, 0.17f);
+    inline const FLinearColor ChoiceText(0.90f, 0.93f, 0.97f);
+
+    inline void SetChoice(UButton* ButtonWidget, bool bSelected)
+    {
+        if (!ButtonWidget) return;
+        FButtonStyle Style = Button();
+        // Keep hover and press distinct without changing padding or fading the label.
+        Style.Hovered.TintColor = FSlateColor(FLinearColor(1.18f, 1.18f, 1.18f));
+        Style.Pressed.TintColor = FSlateColor(FLinearColor(0.84f, 0.84f, 0.84f));
+        ButtonWidget->SetStyle(Style);
+        ButtonWidget->SetColorAndOpacity(FLinearColor::White);
+        ButtonWidget->SetBackgroundColor(bSelected ? SelectedChoice : UnselectedChoice);
+    }
+
     // Use serializable colors and the engine's persistent default font asset.
     // Editor AppStyle colors/fonts contain shared runtime data that does not survive asset saving.
     inline void Combo(UComboBoxString* C)

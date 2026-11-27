@@ -1,4 +1,6 @@
 #include "RodinGenerationPanel.h"
+#include "Runtime/Launch/Resources/Version.h"
+#include "Animation/WidgetAnimation.h"
 #include "RodinGenerationSettings.h"
 #include "RodinPanelStyle.h"
 #include "Components/Image.h"
@@ -24,6 +26,10 @@
 #include "EdGraphSchema_K2.h"
 #include "EditorUtilityWidgetBlueprint.h"
 #include "K2Node_CallFunction.h"
+#include "K2Node_ComponentBoundEvent.h"
+#include "K2Node_FunctionEntry.h"
+#include "K2Node_VariableGet.h"
+#include "K2Node_VariableSet.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/CompilerResultsLog.h"
 #include "Kismet2/KismetEditorUtilities.h"
@@ -95,8 +101,210 @@ namespace
         }
         return true;
     }
+    bool UnifyReferencePreviews(UEditorUtilityWidgetBlueprint* Panel, bool& bChanged, FString& Error)
+    {
+        UWidgetTree* Tree = Panel->WidgetTree;
+        if (Tree->FindWidget(TEXT("RodinSingleReferenceCard"))) return true;
+
+        auto* Switcher = Cast<UWidgetSwitcher>(Tree->FindWidget(TEXT("Switcher_image_1orMore")));
+        auto* Preview = Switcher ? Cast<USizeBox>(Switcher->GetParent()) : nullptr;
+        auto* Strip = Cast<UScrollBox>(Tree->FindWidget(TEXT("preview_ScrollBox")));
+        auto* StripScale = Strip ? Cast<UScaleBox>(Strip->GetParent()) : nullptr;
+        auto* StripSlot = Strip ? Cast<UScaleBoxSlot>(Strip->Slot) : nullptr;
+        auto* SingleImage = Cast<UImage>(Tree->FindWidget(TEXT("previewImg")));
+        auto* MultiImage = Cast<UImage>(Tree->FindWidget(TEXT("previewImg_0")));
+        if (!Preview || !Strip || !StripScale || !StripSlot || !SingleImage || !MultiImage)
+        {
+            Error = TEXT("Could not locate the reference preview strip.");
+            return false;
+        }
+
+        struct FReferenceCard
+        {
+            UVerticalBox* Page;
+            USizeBox* Viewport;
+            UTextBlock* Caption;
+            UButton* Select;
+            UHorizontalBox* RemoveGroup;
+        };
+        TArray<FReferenceCard, TInlineAllocator<6>> Cards;
+        for (int32 Index = INDEX_NONE; Index < 5; ++Index)
+        {
+            const bool bSingle = Index == INDEX_NONE;
+            const FString Suffix = bSingle ? FString() : FString::Printf(TEXT("_%d"), Index);
+            auto* Viewport = Cast<USizeBox>(Tree->FindWidget(FName(*(TEXT("RodinReferenceViewport_previewImg") + Suffix))));
+            auto* Page = Viewport ? Cast<UVerticalBox>(Viewport->GetParent()) : nullptr;
+            auto* Caption = Cast<UTextBlock>(Tree->FindWidget(bSingle ? FName(TEXT("imageInfo")) : Index == 0
+                ? FName(TEXT("imageInfoText_0")) : FName(*(TEXT("imgInfoText") + Suffix))));
+            auto* Select = Cast<UButton>(Tree->FindWidget(bSingle ? FName(TEXT("Button_image")) : FName(*(TEXT("Button_1_image") + Suffix))));
+            auto* RemoveGroup = bSingle ? nullptr : Cast<UHorizontalBox>(Tree->FindWidget(FName(*(TEXT("BTN_imgBox") + Suffix))));
+            if (!Page || !Caption || !Select || (!bSingle && !RemoveGroup))
+            {
+                Error = TEXT("Could not locate the controls for a reference card.");
+                return false;
+            }
+            Cards.Add({Page, Viewport, Caption, Select, RemoveGroup});
+        }
+
+        constexpr float CardWidth = 192.f;
+        constexpr float ImageSize = 128.f;
+        constexpr float CardHeight = 208.f;
+        const FText EmptyCaption = NSLOCTEXT("RodinReference", "EmptyCaption", "No image selected");
+        const FText SelectLabel = NSLOCTEXT("RodinReference", "SelectImage", "Select image");
+        const FLinearColor CaptionColor(0.72f, 0.77f, 0.84f);
+        SingleImage->SetBrush(MultiImage->GetBrush());
+        Preview->SetHeightOverride(CardHeight + 14.f); // Reserve the same space for both rows and the scrollbar.
+        Strip->ClearChildren();
+        auto* SingleStrip = Tree->ConstructWidget<UScrollBox>();
+        SingleStrip->SetWidgetBarStyle(Strip->GetWidgetBarStyle());
+        for (UScrollBox* Row : {SingleStrip, Strip})
+        {
+            Row->SetOrientation(Orient_Horizontal);
+            Row->SetAllowOverscroll(false);
+            Row->SetScrollbarThickness(FVector2D(6.f, 6.f));
+            Row->SetScrollbarPadding(FMargin(0, 4, 0, 0));
+        }
+        StripScale->SetStretch(EStretch::None);
+        StripSlot->SetHorizontalAlignment(HAlign_Fill);
+        StripSlot->SetVerticalAlignment(VAlign_Fill);
+        for (UWidget* Page : Switcher->GetAllChildren())
+        {
+            auto* Slot = CastChecked<UWidgetSwitcherSlot>(Page->Slot);
+            Slot->SetHorizontalAlignment(HAlign_Fill);
+            Slot->SetVerticalAlignment(VAlign_Fill);
+        }
+
+        for (int32 Index = 0; Index < Cards.Num(); ++Index)
+        {
+            const FReferenceCard& Card = Cards[Index];
+            const bool bSingle = Index == 0;
+            Card.Page->ClearChildren();
+            Card.Viewport->SetWidthOverride(ImageSize);
+            Card.Viewport->SetHeightOverride(ImageSize);
+
+            auto* CardSize = Tree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), bSingle ? FName(TEXT("RodinSingleReferenceCard")) : NAME_None);
+            CardSize->SetWidthOverride(CardWidth);
+            CardSize->SetHeightOverride(CardHeight);
+            auto* Surface = Tree->ConstructWidget<UBorder>();
+            Surface->SetBrushColor(FLinearColor(0.04f, 0.05f, 0.07f));
+            Surface->SetPadding(FMargin(8));
+            auto* Body = Tree->ConstructWidget<UVerticalBox>();
+            Surface->SetContent(Body);
+            CardSize->SetContent(Surface);
+            if (bSingle)
+            {
+                Card.Page->AddChildToVerticalBox(SingleStrip)->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
+            }
+            UWidget* RowItem = CardSize;
+            if (!bSingle)
+            {
+                Card.Page->AddChildToVerticalBox(CardSize);
+                RowItem = Card.Page;
+            }
+            auto* CardSlot = CastChecked<UScrollBoxSlot>((bSingle ? SingleStrip : Strip)->AddChild(RowItem));
+            CardSlot->SetVerticalAlignment(VAlign_Top);
+            CardSlot->SetPadding(FMargin(0, 0, 8, 0));
+
+            Card.Viewport->RemoveFromParent();
+            auto* ImageSlot = Body->AddChildToVerticalBox(Card.Viewport);
+            ImageSlot->SetHorizontalAlignment(HAlign_Center);
+            ImageSlot->SetPadding(FMargin(0, 0, 0, 4));
+
+            auto* CaptionBox = Tree->ConstructWidget<USizeBox>();
+            CaptionBox->SetWidthOverride(CardWidth - 16.f);
+            CaptionBox->SetHeightOverride(22.f);
+            CaptionBox->SetClipping(EWidgetClipping::ClipToBounds);
+            Card.Caption->SetText(EmptyCaption);
+            Card.Caption->SetJustification(ETextJustify::Center);
+            Card.Caption->SetAutoWrapText(false);
+            Card.Caption->SetWrapTextAt(0.f);
+            Card.Caption->SetTextOverflowPolicy(ETextOverflowPolicy::Ellipsis);
+            Card.Caption->SetColorAndOpacity(CaptionColor);
+            CaptionBox->SetContent(Card.Caption);
+            Body->AddChildToVerticalBox(CaptionBox)->SetPadding(FMargin(0, 0, 0, 4));
+
+            auto* Actions = Tree->ConstructWidget<UHorizontalBox>();
+            Card.Select->RemoveFromParent();
+            Card.Select->SetVisibility(ESlateVisibility::Visible);
+            if (auto* Label = Cast<UTextBlock>(Card.Select->GetContent())) Label->SetText(SelectLabel);
+            Actions->AddChildToHorizontalBox(Card.Select)->SetVerticalAlignment(VAlign_Fill);
+            if (Card.RemoveGroup)
+            {
+                Actions->AddChildToHorizontalBox(Card.RemoveGroup)->SetPadding(FMargin(4, 0, 0, 0));
+            }
+            UWidgetTree::ForWidgetAndChildren(Actions, [](UWidget* Widget)
+            {
+                auto* Button = Cast<UButton>(Widget);
+                if (!Button) return;
+                FButtonStyle Style = RodinPanelStyle::Button();
+                Style.SetNormalPadding(FMargin(0));
+                Style.SetPressedPadding(FMargin(0));
+                Button->SetStyle(Style);
+                Button->SetBackgroundColor(FLinearColor(0.1f, 0.13f, 0.18f));
+                if (auto* Label = Cast<UTextBlock>(Button->GetContent()))
+                {
+                    FSlateFontInfo Font = Label->GetFont();
+                    Font.Size = 11;
+                    Label->SetFont(Font);
+                    if (Label->GetText().ToString() == TEXT("remove"))
+                        Label->SetText(NSLOCTEXT("RodinReference", "RemoveImage", "Remove"));
+                }
+                if (auto* Slot = Cast<UButtonSlot>(Button->GetContent() ? Button->GetContent()->Slot : nullptr)) Slot->SetPadding(FMargin(8, 6));
+            });
+            Body->AddChildToVerticalBox(Actions)->SetHorizontalAlignment(HAlign_Left);
+        }
+
+        // The Blueprint restores the same empty caption when a multi-view image is removed.
+        for (UEdGraph* Graph : Panel->FunctionGraphs)
+        {
+            if (Graph->GetFName() != TEXT("removePreImgs")) continue;
+            for (UEdGraphNode* Node : Graph->Nodes)
+            {
+                auto* Set = Cast<UK2Node_VariableSet>(Node);
+                if (!Set || Set->GetVarName() != TEXT("Text")) continue;
+                if (UEdGraphPin* Pin = Set->FindPin(TEXT("Text"), EGPD_Input)) Pin->DefaultTextValue = EmptyCaption;
+            }
+        }
+        bChanged = true;
+        return true;
+    }
+
     bool CompilePanel(UEditorUtilityWidgetBlueprint* Panel, bool WasDirty, FString& Error)
     {
+#if ENGINE_MAJOR_VERSION > 5 || (ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 6)
+        // Native layout migration bypasses the designer's widget-add notification.
+        // Register new source widgets before either structural compilation or refresh.
+        TArray<UWidget*> TreeWidgets;
+        Panel->WidgetTree->GetAllWidgets(TreeWidgets);
+        // Match UMG's own cleanup before GUID validation: detached layout objects
+        // are still owned by WidgetTree until explicitly moved to transient storage.
+        for (UWidget* Widget : Panel->GetAllSourceWidgets())
+        {
+            if (!TreeWidgets.Contains(Widget))
+            {
+                Widget->SetFlags(RF_Transient);
+                Widget->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors | REN_NonTransactional | REN_DoNotDirty);
+            }
+        }
+        TSet<FName> SourceNames;
+        Panel->ForEachSourceWidget([Panel, &SourceNames](UWidget* Widget)
+        {
+            SourceNames.Add(Widget->GetFName());
+            if (!Panel->WidgetVariableNameToGuidMap.Contains(Widget->GetFName()))
+                Panel->OnVariableAdded(Widget->GetFName());
+        });
+        for (UWidgetAnimation* Animation : Panel->Animations)
+        {
+            if (!Animation) continue;
+            SourceNames.Add(Animation->GetFName());
+            if (!Panel->WidgetVariableNameToGuidMap.Contains(Animation->GetFName()))
+                Panel->OnVariableAdded(Animation->GetFName());
+        }
+        // Reparenting cards also removes obsolete layout widgets. Keep their old
+        // GUIDs only while the widget is still part of the source tree.
+        for (auto It = Panel->WidgetVariableNameToGuidMap.CreateIterator(); It; ++It)
+            if (!SourceNames.Contains(It.Key())) It.RemoveCurrent();
+#endif
         FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Panel);
         FBlueprintEditorUtils::RefreshAllNodes(Panel);
         FCompilerResultsLog Results;
@@ -171,6 +379,149 @@ namespace
     {
         W->RemoveFromParent(); Box->AddChildToVerticalBox(W)->SetPadding(FMargin(0, 0, 0, Padding));
     }
+    bool UpdateWorkflowLayout(UEditorUtilityWidgetBlueprint* Panel, bool& bChanged, FString& Error)
+    {
+        UWidgetTree* Tree = Panel->WidgetTree;
+        if (Tree->FindWidget(TEXT("RodinMaterialGroup"))) return true;
+
+        UWidget* Generation = Tree->FindWidget(TEXT("RodinGenerationSettings"));
+        auto* Options = Generation ? Cast<UVerticalBox>(Generation->GetParent()) : nullptr;
+        UWidget* Workflow = Tree->FindWidget(TEXT("ModeWindowsClick"));
+        UWidget* Material = Tree->FindWidget(TEXT("A_matSelect"));
+        auto* Single = Cast<UButton>(Tree->FindWidget(TEXT("Button_213")));
+        auto* Multi = Cast<UButton>(Tree->FindWidget(TEXT("switchImg_BTN")));
+        auto* ImageModes = Single ? Cast<UHorizontalBox>(Single->GetParent()) : nullptr;
+        auto* SingleLabel = Cast<UTextBlock>(Tree->FindWidget(TEXT("Text_LoadImage")));
+        UTextBlock* WorkflowHeading = nullptr;
+        UTextBlock* MaterialHeading = nullptr;
+        if (Options)
+        {
+            for (UWidget* Child : Options->GetAllChildren())
+            {
+                if (auto* Text = Cast<UTextBlock>(Child))
+                {
+                    const FString Value = Text->GetText().ToString();
+                    if (Value == TEXT("WORKFLOW")) WorkflowHeading = Text;
+                    if (Value == TEXT("MATERIAL & TEXTURE")) MaterialHeading = Text;
+                }
+            }
+        }
+        if (!Options || !Workflow || Workflow->GetParent() != Options || !Material || Material->GetParent() != Options ||
+            !WorkflowHeading || !MaterialHeading || !ImageModes || !Multi || Multi->GetParent() != ImageModes || !SingleLabel)
+        {
+            Error = TEXT("Could not locate the workflow, material or image choice controls.");
+            return false;
+        }
+
+        UK2Node_FunctionEntry* ChoiceEntry = nullptr;
+        for (UEdGraph* Graph : Panel->FunctionGraphs)
+        {
+            if (Graph->GetFName() != TEXT("clickSingle")) continue;
+            for (UEdGraphNode* Node : Graph->Nodes)
+                if (auto* Entry = Cast<UK2Node_FunctionEntry>(Node)) ChoiceEntry = Entry;
+        }
+        const TPair<FName, FName> ChoicePins[] = {{TEXT("1_button"), TEXT("First")}, {TEXT("2_button"), TEXT("Second")},
+            {TEXT("3_button"), TEXT("Third")}, {TEXT("4_button"), TEXT("Fourth")}, {TEXT("nowChoose"), TEXT("Selected")}};
+        if (!ChoiceEntry || !ChoiceEntry->FindPin(UEdGraphSchema_K2::PN_Then))
+        {
+            Error = TEXT("Could not locate the legacy single-choice styling function.");
+            return false;
+        }
+        for (const auto& Pins : ChoicePins)
+        {
+            if (!ChoiceEntry->FindPin(Pins.Key))
+            {
+                Error = TEXT("Could not locate the legacy single-choice styling inputs.");
+                return false;
+            }
+        }
+
+        TArray<UK2Node_ComponentBoundEvent*> ToggleEvents;
+        TArray<UK2Node_VariableGet*> ImageStateReads;
+        for (UEdGraph* Graph : Panel->UbergraphPages)
+        {
+            for (UEdGraphNode* Node : Graph->Nodes)
+            {
+                if (auto* Event = Cast<UK2Node_ComponentBoundEvent>(Node))
+                {
+                    if (Event->ComponentPropertyName == Single->GetFName() || Event->ComponentPropertyName == Multi->GetFName())
+                        ToggleEvents.Add(Event);
+                }
+                if (auto* Read = Cast<UK2Node_VariableGet>(Node))
+                {
+                    const FName Name = Read->GetVarName();
+                    if (Name == TEXT("singleImg?") || Name == TEXT("imgHave?")) ImageStateReads.Add(Read);
+                }
+            }
+        }
+        if (ToggleEvents.Num() != 2 || ImageStateReads.Num() != 2)
+        {
+            Error = TEXT("Could not verify the legacy image mode and submission state wiring.");
+            return false;
+        }
+
+        // Preserve the function entry and its callers. Replace the color changes in its body.
+        UEdGraph* ChoiceGraph = ChoiceEntry->GetGraph();
+        const auto PreviousNodes = ChoiceGraph->Nodes;
+        for (UEdGraphNode* Node : PreviousNodes)
+            if (Node != ChoiceEntry) ChoiceGraph->RemoveNode(Node);
+        auto* Style = NativeCall(ChoiceGraph, GET_FUNCTION_NAME_CHECKED(URodinTaskPanel, StyleChoices),
+            ChoiceEntry->NodePosX + 320, ChoiceEntry->NodePosY);
+        ChoiceEntry->FindPinChecked(UEdGraphSchema_K2::PN_Then)->MakeLinkTo(Style->GetExecPin());
+        for (const auto& Pins : ChoicePins) ChoiceEntry->FindPinChecked(Pins.Key)->MakeLinkTo(Style->FindPinChecked(Pins.Value));
+
+        // Independent buttons replace the old shared toggle and its preview reset.
+        for (auto* Event : ToggleEvents) Event->GetGraph()->RemoveNode(Event);
+        for (auto* Read : ImageStateReads)
+        {
+            const FName Name = Read->GetVarName();
+            const FName Function = Name == TEXT("singleImg?") ? GET_FUNCTION_NAME_CHECKED(URodinTaskPanel, IsSingleReferenceSelected)
+                : GET_FUNCTION_NAME_CHECKED(URodinTaskPanel, HasSelectedReference);
+            auto* Native = NativeCall(Read->GetGraph(), Function, Read->NodePosX, Read->NodePosY);
+            UEdGraphPin* LegacyPin = Read->FindPinChecked(Name);
+            const auto Consumers = LegacyPin->LinkedTo;
+            LegacyPin->BreakAllPinLinks();
+            for (UEdGraphPin* Consumer : Consumers) Native->GetReturnValuePin()->MakeLinkTo(Consumer);
+            Read->GetGraph()->RemoveNode(Read);
+        }
+
+        WorkflowHeading->RemoveFromParent();
+        Workflow->RemoveFromParent();
+        Options->InsertChildAt(0, WorkflowHeading);
+        Options->InsertChildAt(1, Workflow);
+        CastChecked<UVerticalBoxSlot>(WorkflowHeading->Slot)->SetPadding(FMargin(0, 0, 0, 8));
+        CastChecked<UVerticalBoxSlot>(Workflow->Slot)->SetPadding(FMargin(0, 0, 0, 14));
+        auto* MaterialGroup = Tree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("RodinMaterialGroup"));
+        MaterialHeading->RemoveFromParent();
+        Material->RemoveFromParent();
+        Add(MaterialGroup, MaterialHeading);
+        Add(MaterialGroup, Material, 0);
+        Options->InsertChildAt(Options->GetChildIndex(Generation) + 1, MaterialGroup);
+        CastChecked<UVerticalBoxSlot>(MaterialGroup->Slot)->SetPadding(FMargin(0, 0, 0, 14));
+
+        SingleLabel->SetText(FText::FromString(TEXT("Single Image")));
+        SingleLabel->SetAutoWrapText(true);
+        UWidgetTree::ForWidgetAndChildren(Multi, [](UWidget* Widget)
+        {
+            if (auto* Label = Cast<UTextBlock>(Widget)) Label->SetAutoWrapText(true);
+        });
+        CastChecked<UHorizontalBoxSlot>(Single->Slot)->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
+        CastChecked<UHorizontalBoxSlot>(Multi->Slot)->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
+        for (const TCHAR* Name : {TEXT("Button_213"), TEXT("switchImg_BTN"), TEXT("image_BBOX_BTN"), TEXT("text_BBOX_BTN"),
+            TEXT("G_None"), TEXT("G_BBox"), TEXT("G_Voxel"), TEXT("G_PointCloud"), TEXT("mat_Shaded_BTN"), TEXT("mat_PBR_BTN")})
+        {
+            if (UWidget* Choice = Tree->FindWidget(Name))
+            {
+                UWidgetTree::ForWidgetAndChildren(Choice, [](UWidget* Widget)
+                {
+                    if (auto* Label = Cast<UTextBlock>(Widget)) Label->SetColorAndOpacity(RodinPanelStyle::ChoiceText);
+                });
+            }
+        }
+        bChanged = true;
+        return true;
+    }
+
 }
 bool Apply(UBlueprint* Blueprint, FString& Error)
 {
@@ -195,6 +546,7 @@ bool Apply(UBlueprint* Blueprint, FString& Error)
             if (!FitReferencePreviews(Tree, Error)) return false;
             bChanged = true;
         }
+        if (!UpdateWorkflowLayout(Panel, bChanged, Error) || !UnifyReferencePreviews(Panel, bChanged, Error)) return false;
         return !bChanged || CompilePanel(Panel, WasDirty, Error);
     }
     for (const TCHAR* Name : {TEXT("ModeWindowsClick"), TEXT("A_matSelect"), TEXT("ComboBoxString"), TEXT("Submit_BTN"), TEXT("ImageText_WidgetSwitcher"), TEXT("A_controlNetPanel"), TEXT("G_None"), TEXT("G_BBox"), TEXT("G_Voxel"), TEXT("G_PointCloud"), TEXT("Switcher_image_1orMore"), TEXT("cancelBTN"), TEXT("ScrollBox_277")})
@@ -306,7 +658,8 @@ bool Apply(UBlueprint* Blueprint, FString& Error)
     {
         C->ClearOptions(); for (const TCHAR* Option : {TEXT("2K"), TEXT("4K")}) C->AddOption(Option); C->SetSelectedOption(TEXT("4K"));
     }
-    if (!FitReferencePreviews(Tree, Error)) return false;
+    if (!FitReferencePreviews(Tree, Error) || !UpdateWorkflowLayout(Panel, bTextureInputsChanged, Error) ||
+        !UnifyReferencePreviews(Panel, bTextureInputsChanged, Error)) return false;
     return CompilePanel(Panel, WasDirty, Error);
 }
 }
