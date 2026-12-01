@@ -89,10 +89,13 @@ bool FRodinReferencePreviewTest::RunTest(const FString& Parameters)
         UWidget* SingleCard = Panel->GetWidgetFromName(TEXT("RodinSingleReferenceCard"));
         auto* SingleAction = Cast<UButton>(Panel->GetWidgetFromName(TEXT("Button_image")));
         auto* MultiAction = Cast<UButton>(Panel->GetWidgetFromName(TEXT("Button_1_image_0")));
+        UWidget* MultiActions = MultiAction ? MultiAction->GetParent() : nullptr;
+        UWidget* MultiRemoveGroup = Panel->GetWidgetFromName(TEXT("BTN_imgBox_0"));
         auto* SingleCaption = Cast<UTextBlock>(Panel->GetWidgetFromName(TEXT("imageInfo")));
         auto* MultiCaption = Cast<UTextBlock>(Panel->GetWidgetFromName(TEXT("imageInfoText_0")));
         if (!TestTrue(TEXT("Reference mode controls exist"), SingleButton && MultiButton && ControlNet &&
-            SingleCard && SingleAction && MultiAction && SingleCaption && MultiCaption)) return false;
+            SingleCard && SingleAction && MultiAction && MultiActions && MultiRemoveGroup && SingleCaption && MultiCaption)) return false;
+        TestEqual(TEXT("Empty Multi-view cards collapse Remove"), MultiRemoveGroup->GetVisibility(), ESlateVisibility::Collapsed);
         TestTrue(TEXT("Both previews show the same empty caption"), SingleCaption->GetText().EqualTo(MultiCaption->GetText()));
         auto* SingleImage = Cast<UImage>(Panel->GetWidgetFromName(TEXT("previewImg")));
         auto* MultiImage = Cast<UImage>(Panel->GetWidgetFromName(TEXT("previewImg_0")));
@@ -192,6 +195,21 @@ bool FRodinReferencePreviewTest::RunTest(const FString& Parameters)
                         TestTrue(Context + TEXT(" ControlNet stays in place"), SingleControlNetPosition.Equals(ControlNetGeometry->GetAbsolutePosition(), 0.1));
                         TestTrue(Context + TEXT(" select button keeps its vertical position"), FMath::IsNearlyEqual(SingleActionY, double(ActionGeometry->GetAbsolutePosition().Y), 0.1));
                         TestTrue(Context + TEXT(" caption keeps its vertical position"), FMath::IsNearlyEqual(SingleCaptionY, double(CaptionGeometry->GetAbsolutePosition().Y), 0.1));
+                        const auto* ViewportGeometry = Geometries.Find(MultiImage->GetParent()->GetCachedWidget().Get());
+                        if (!TestNotNull(Context + TEXT(" first multi-view card is arranged"), ViewportGeometry)) return false;
+                        const double CardCenter = ViewportGeometry->GetAbsolutePositionAtCoordinates(FVector2D(0.5, 0.5)).X;
+                        const double ActionCenter = ActionGeometry->GetAbsolutePositionAtCoordinates(FVector2D(0.5, 0.5)).X;
+                        TestTrue(Context + TEXT(" Select image is centered in the empty multi-view card"), FMath::IsNearlyEqual(ActionCenter, CardCenter, 1.0));
+
+                        MultiRemoveGroup->SetVisibility(ESlateVisibility::Visible);
+                        Slate->SlatePrepass(1.f);
+                        TMap<const SWidget*, FGeometry> LoadedGeometries;
+                        CollectGeometry(Slate, FGeometry::MakeRoot(Size, FSlateLayoutTransform()), LoadedGeometries);
+                        const auto* ActionsGeometry = LoadedGeometries.Find(MultiActions->GetCachedWidget().Get());
+                        if (!TestNotNull(Context + TEXT(" loaded multi-view actions are arranged"), ActionsGeometry)) return false;
+                        const double ActionsCenter = ActionsGeometry->GetAbsolutePositionAtCoordinates(FVector2D(0.5, 0.5)).X;
+                        TestTrue(Context + TEXT(" Select image and Remove are centered together"), FMath::IsNearlyEqual(ActionsCenter, CardCenter, 1.0));
+                        MultiRemoveGroup->SetVisibility(ESlateVisibility::Collapsed);
                     }
                     for (int32 Index = Mode ? 1 : 0; Index < (Mode ? UE_ARRAY_COUNT(ImageNames) : 1); ++Index)
                     {

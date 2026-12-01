@@ -270,8 +270,9 @@ namespace
         return true;
     }
 
-    void AdjustInputLayout(UWidgetTree* Tree, bool& bChanged)
+    void AdjustInputLayout(UEditorUtilityWidgetBlueprint* Panel, bool& bChanged)
     {
+        UWidgetTree* Tree = Panel->WidgetTree;
         auto* Prompt = Tree->FindWidget<UEditableText>(TEXT("userInputText"));
         const auto* PromptLabel = Tree->FindWidget<UTextBlock>(TEXT("TextBlock_169"));
         if (Prompt && PromptLabel && Prompt->GetFont().Size != PromptLabel->GetFont().Size)
@@ -293,13 +294,43 @@ namespace
             bChanged = true;
         }
 
-        auto* Select = Tree->FindWidget<UButton>(TEXT("Button_image"));
-        UWidget* Actions = Select ? Select->GetParent() : nullptr;
-        auto* ActionsSlot = Actions ? Cast<UVerticalBoxSlot>(Actions->Slot) : nullptr;
-        if (ActionsSlot && ActionsSlot->GetHorizontalAlignment() != HAlign_Center)
+        for (int32 Index = INDEX_NONE; Index < 5; ++Index)
         {
-            ActionsSlot->SetHorizontalAlignment(HAlign_Center);
-            bChanged = true;
+            const FName SelectName = Index == INDEX_NONE ? FName(TEXT("Button_image")) :
+                FName(*FString::Printf(TEXT("Button_1_image_%d"), Index));
+            const auto* Select = Tree->FindWidget<UButton>(SelectName);
+            UWidget* Actions = Select ? Select->GetParent() : nullptr;
+            auto* ActionsSlot = Actions ? Cast<UVerticalBoxSlot>(Actions->Slot) : nullptr;
+            if (ActionsSlot && ActionsSlot->GetHorizontalAlignment() != HAlign_Center)
+            {
+                ActionsSlot->SetHorizontalAlignment(HAlign_Center);
+                bChanged = true;
+            }
+            if (Index == INDEX_NONE) continue;
+
+            auto* RemoveGroup = Tree->FindWidget<UHorizontalBox>(FName(*FString::Printf(TEXT("BTN_imgBox_%d"), Index)));
+            if (RemoveGroup && RemoveGroup->GetVisibility() == ESlateVisibility::Hidden)
+            {
+                RemoveGroup->SetVisibility(ESlateVisibility::Collapsed);
+                bChanged = true;
+            }
+        }
+
+        // Removing an image must also release the hidden button's width.
+        for (UEdGraph* Graph : Panel->FunctionGraphs)
+        {
+            if (Graph->GetFName() != TEXT("removePreImgs")) continue;
+            for (UEdGraphNode* Node : Graph->Nodes)
+            {
+                const auto* Set = Cast<UK2Node_VariableSet>(Node);
+                if (!Set || Set->GetVarName() != TEXT("Visibility")) continue;
+                UEdGraphPin* Pin = Node->FindPin(TEXT("Visibility"), EGPD_Input);
+                if (Pin && Pin->LinkedTo.IsEmpty() && Pin->DefaultValue == TEXT("Hidden"))
+                {
+                    Pin->DefaultValue = TEXT("Collapsed");
+                    bChanged = true;
+                }
+            }
         }
     }
 
@@ -581,7 +612,7 @@ bool Apply(UBlueprint* Blueprint, FString& Error)
             bChanged = true;
         }
         if (!UpdateWorkflowLayout(Panel, bChanged, Error) || !UnifyReferencePreviews(Panel, bChanged, Error)) return false;
-        AdjustInputLayout(Tree, bChanged);
+        AdjustInputLayout(Panel, bChanged);
         return !bChanged || CompilePanel(Panel, WasDirty, Error);
     }
     for (const TCHAR* Name : {TEXT("ModeWindowsClick"), TEXT("A_matSelect"), TEXT("ComboBoxString"), TEXT("Submit_BTN"), TEXT("ImageText_WidgetSwitcher"), TEXT("A_controlNetPanel"), TEXT("G_None"), TEXT("G_BBox"), TEXT("G_Voxel"), TEXT("G_PointCloud"), TEXT("Switcher_image_1orMore"), TEXT("cancelBTN"), TEXT("ScrollBox_277")})
@@ -695,7 +726,7 @@ bool Apply(UBlueprint* Blueprint, FString& Error)
     }
     if (!FitReferencePreviews(Tree, Error) || !UpdateWorkflowLayout(Panel, bTextureInputsChanged, Error) ||
         !UnifyReferencePreviews(Panel, bTextureInputsChanged, Error)) return false;
-    AdjustInputLayout(Tree, bTextureInputsChanged);
+    AdjustInputLayout(Panel, bTextureInputsChanged);
     return CompilePanel(Panel, WasDirty, Error);
 }
 }
