@@ -86,12 +86,13 @@ bool FRodinReferencePreviewTest::RunTest(const FString& Parameters)
         auto* SingleButton = Cast<UButton>(Panel->GetWidgetFromName(TEXT("Button_213")));
         auto* MultiButton = Cast<UButton>(Panel->GetWidgetFromName(TEXT("switchImg_BTN")));
         UWidget* ControlNet = Panel->GetWidgetFromName(TEXT("G_None"));
+        UWidget* SingleCard = Panel->GetWidgetFromName(TEXT("RodinSingleReferenceCard"));
         auto* SingleAction = Cast<UButton>(Panel->GetWidgetFromName(TEXT("Button_image")));
         auto* MultiAction = Cast<UButton>(Panel->GetWidgetFromName(TEXT("Button_1_image_0")));
         auto* SingleCaption = Cast<UTextBlock>(Panel->GetWidgetFromName(TEXT("imageInfo")));
         auto* MultiCaption = Cast<UTextBlock>(Panel->GetWidgetFromName(TEXT("imageInfoText_0")));
         if (!TestTrue(TEXT("Reference mode controls exist"), SingleButton && MultiButton && ControlNet &&
-            SingleAction && MultiAction && SingleCaption && MultiCaption)) return false;
+            SingleCard && SingleAction && MultiAction && SingleCaption && MultiCaption)) return false;
         TestTrue(TEXT("Both previews show the same empty caption"), SingleCaption->GetText().EqualTo(MultiCaption->GetText()));
         auto* SingleImage = Cast<UImage>(Panel->GetWidgetFromName(TEXT("previewImg")));
         auto* MultiImage = Cast<UImage>(Panel->GetWidgetFromName(TEXT("previewImg_0")));
@@ -135,7 +136,8 @@ bool FRodinReferencePreviewTest::RunTest(const FString& Parameters)
             }
             for (float Width : {320.f, 500.f, 1080.f})
             {
-                FVector2D SinglePosition, SingleActionPosition, SingleCaptionPosition, SingleControlNetPosition;
+                double SingleImageY = 0.0, SingleActionY = 0.0, SingleCaptionY = 0.0;
+                FVector2D SingleControlNetPosition;
                 for (int32 Mode = 0; Mode < 2; ++Mode)
                 {
                     const FString Context = FString::Printf(TEXT("%s/%s/%.0f/%s"), Name, Shapes[Shape], Width, Mode ? TEXT("multi") : TEXT("single"));
@@ -169,14 +171,27 @@ bool FRodinReferencePreviewTest::RunTest(const FString& Parameters)
                     if (Mode == 0)
                     {
                         SingleControlNetPosition = ControlNetGeometry->GetAbsolutePosition();
-                        SingleActionPosition = ActionGeometry->GetAbsolutePosition();
-                        SingleCaptionPosition = CaptionGeometry->GetAbsolutePosition();
+                        SingleActionY = ActionGeometry->GetAbsolutePosition().Y;
+                        SingleCaptionY = CaptionGeometry->GetAbsolutePosition().Y;
+                        const auto* CardGeometry = Geometries.Find(SingleCard->GetCachedWidget().Get());
+                        const auto* PreviewGeometry = Geometries.Find(Preview->GetCachedWidget().Get());
+                        if (!TestTrue(Context + TEXT(" single card and preview are arranged"), CardGeometry && PreviewGeometry)) return false;
+                        const double CardCenter = CardGeometry->GetAbsolutePositionAtCoordinates(FVector2D(0.5, 0.5)).X;
+                        const double ActionCenter = ActionGeometry->GetAbsolutePositionAtCoordinates(FVector2D(0.5, 0.5)).X;
+                        TestTrue(Context + TEXT(" Select image is centered in its card"), FMath::IsNearlyEqual(ActionCenter, CardCenter, 0.1));
+                        if (PreviewGeometry->GetLocalSize().X >= CardGeometry->GetLocalSize().X)
+                        {
+                            const double PreviewCenter = PreviewGeometry->GetAbsolutePositionAtCoordinates(FVector2D(0.5, 0.5)).X;
+                            // Slate snaps slot sizes and positions to pixels independently.
+                            TestTrue(FString::Printf(TEXT("%s single card is centered (card %.2f, preview %.2f)"), *Context, CardCenter, PreviewCenter),
+                                FMath::IsNearlyEqual(CardCenter, PreviewCenter, 1.0));
+                        }
                     }
                     else
                     {
                         TestTrue(Context + TEXT(" ControlNet stays in place"), SingleControlNetPosition.Equals(ControlNetGeometry->GetAbsolutePosition(), 0.1));
-                        TestTrue(Context + TEXT(" select button stays in place"), SingleActionPosition.Equals(ActionGeometry->GetAbsolutePosition(), 0.1));
-                        TestTrue(Context + TEXT(" caption stays in place"), SingleCaptionPosition.Equals(CaptionGeometry->GetAbsolutePosition(), 0.1));
+                        TestTrue(Context + TEXT(" select button keeps its vertical position"), FMath::IsNearlyEqual(SingleActionY, double(ActionGeometry->GetAbsolutePosition().Y), 0.1));
+                        TestTrue(Context + TEXT(" caption keeps its vertical position"), FMath::IsNearlyEqual(SingleCaptionY, double(CaptionGeometry->GetAbsolutePosition().Y), 0.1));
                     }
                     for (int32 Index = Mode ? 1 : 0; Index < (Mode ? UE_ARRAY_COUNT(ImageNames) : 1); ++Index)
                     {
@@ -190,9 +205,9 @@ bool FRodinReferencePreviewTest::RunTest(const FString& Parameters)
                         TestTrue(Context + TEXT(" preserves image aspect"), ImageSize.Y > 0 && FMath::IsNearlyEqual(float(ImageSize.X / ImageSize.Y), Aspect, 0.001f));
                         TestTrue(Context + TEXT(" complete image inside viewport"), ImageSize.X <= FitSize.X + 1 && ImageSize.Y <= FitSize.Y + 1);
                         TestTrue(Context + TEXT(" thumbnail stays 128px square"), FitSize.Equals(FVector2D(128, 128), 0.1));
-                        if (Index == 0) SinglePosition = FitGeometry->GetAbsolutePosition();
+                        if (Index == 0) SingleImageY = FitGeometry->GetAbsolutePosition().Y;
                         else if (Index == 1)
-                            TestTrue(Context + TEXT(" first thumbnail stays in place"), SinglePosition.Equals(FitGeometry->GetAbsolutePosition(), 0.1));
+                            TestTrue(Context + TEXT(" first thumbnail keeps its vertical position"), FMath::IsNearlyEqual(SingleImageY, double(FitGeometry->GetAbsolutePosition().Y), 0.1));
                     }
                 }
             }

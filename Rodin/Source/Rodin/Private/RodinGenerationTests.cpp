@@ -8,6 +8,7 @@
 #include "Blueprint/WidgetTree.h"
 #include "Components/Button.h"
 #include "Components/ComboBoxString.h"
+#include "Components/EditableText.h"
 #include "Components/SpinBox.h"
 #include "Components/TextBlock.h"
 #include "Components/VerticalBox.h"
@@ -292,6 +293,11 @@ bool FRodinGenerationPanelTest::RunTest(const FString& Parameters)
         for (const TCHAR* NameChoice : {TEXT("G_BBox"), TEXT("G_Voxel"), TEXT("G_PointCloud"), TEXT("G_None")})
             CheckLegacyButtons({TEXT("G_None"), TEXT("G_BBox"), TEXT("G_Voxel"), TEXT("G_PointCloud")}, NameChoice);
 
+        const auto* Prompt = Cast<UEditableText>(Panel->GetWidgetFromName(TEXT("userInputText")));
+        const auto* PromptLabel = Cast<UTextBlock>(Panel->GetWidgetFromName(TEXT("TextBlock_169")));
+        if (!TestTrue(TEXT("Prompt input and label exist"), Prompt && PromptLabel)) return false;
+        TestEqual(TEXT("Prompt matches its label font size"), Prompt->GetFont().Size, PromptLabel->GetFont().Size);
+
         const FString Export = TEXT("{\"type\":\"fetch_material_config_return\",\"config\":{\"mode\":\"Fast\",\"brilliant_mode\":\"stale\",\"material\":{\"type\":[\"Shaded\"],\"resolution\":\"1K\"}}}");
         TArray<TSharedPtr<FJsonValue>> ModeEvidence;
         for (const FString& Mode : Modes())
@@ -405,10 +411,17 @@ bool FRodinGenerationPanelTest::RunTest(const FString& Parameters)
         if (FParse::Param(FCommandLine::Get(), TEXT("RodinRenderPanels")))
         {
             const FVector2D Size(FString(Name).Contains(TEXT("wide")) ? 1080 : 500, 1200);
-            for (const TCHAR* WorkflowName : {TEXT("OneClick"), TEXT("Manual")})
+            for (const FString& View : {FString(TEXT("OneClick")), FString(TEXT("Manual")), FString(TEXT("Text"))})
             {
-                Workflow->SetSelectedOption(WorkflowName);
-                (FString(WorkflowName) == TEXT("Manual") ? Multi : Single)->OnClicked.Broadcast();
+                if (View == TEXT("Text"))
+                {
+                    CastChecked<UButton>(Panel->GetWidgetFromName(TEXT("text_BBOX_BTN")))->OnClicked.Broadcast();
+                }
+                else
+                {
+                    Workflow->SetSelectedOption(View);
+                    (View == TEXT("Manual") ? Multi : Single)->OnClicked.Broadcast();
+                }
                 FWidgetRenderer Renderer(false);
                 UTextureRenderTarget2D* Target = Renderer.DrawWidget(Slate, Size);
                 if (Target) Renderer.DrawWidget(Target, Slate, Size, 0.f);
@@ -420,7 +433,7 @@ bool FRodinGenerationPanelTest::RunTest(const FString& Parameters)
                     TArray64<uint8> PNG;
                     FImageUtils::PNGCompressImageArray(int32(Size.X), int32(Size.Y), Pixels, PNG);
                     FString Dir = FPaths::ProjectSavedDir() / TEXT("RodinPanelPreviews"); IFileManager::Get().MakeDirectory(*Dir, true);
-                    TestTrue(TEXT("Save panel screenshot"), FFileHelper::SaveArrayToFile(PNG, *(Dir / (FString::Printf(TEXT("%s-%s.png"), Name, WorkflowName)))));
+                    TestTrue(TEXT("Save panel screenshot"), FFileHelper::SaveArrayToFile(PNG, *(Dir / (FString::Printf(TEXT("%s-%s.png"), Name, *View)))));
                 }
             }
         }

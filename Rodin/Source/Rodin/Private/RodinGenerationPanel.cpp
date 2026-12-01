@@ -9,6 +9,7 @@
 #include "Components/Button.h"
 #include "Components/ButtonSlot.h"
 #include "Components/ComboBoxString.h"
+#include "Components/EditableText.h"
 #include "Components/HorizontalBox.h"
 #include "Components/HorizontalBoxSlot.h"
 #include "Components/ScrollBox.h"
@@ -267,6 +268,39 @@ namespace
         }
         bChanged = true;
         return true;
+    }
+
+    void AdjustInputLayout(UWidgetTree* Tree, bool& bChanged)
+    {
+        auto* Prompt = Tree->FindWidget<UEditableText>(TEXT("userInputText"));
+        const auto* PromptLabel = Tree->FindWidget<UTextBlock>(TEXT("TextBlock_169"));
+        if (Prompt && PromptLabel && Prompt->GetFont().Size != PromptLabel->GetFont().Size)
+        {
+            FSlateFontInfo Font = Prompt->GetFont();
+            Font.Size = PromptLabel->GetFont().Size;
+            Prompt->SetFont(Font);
+            bChanged = true;
+        }
+
+        auto* Card = Tree->FindWidget<USizeBox>(TEXT("RodinSingleReferenceCard"));
+        auto* CardSlot = Card ? Cast<UScrollBoxSlot>(Card->Slot) : nullptr;
+        auto* Strip = Card ? Cast<UScrollBox>(Card->GetParent()) : nullptr;
+        auto* StripSlot = Strip ? Cast<UVerticalBoxSlot>(Strip->Slot) : nullptr;
+        if (StripSlot && CardSlot && (StripSlot->GetHorizontalAlignment() != HAlign_Center || CardSlot->GetPadding() != FMargin()))
+        {
+            CardSlot->SetPadding(FMargin());
+            StripSlot->SetHorizontalAlignment(HAlign_Center);
+            bChanged = true;
+        }
+
+        auto* Select = Tree->FindWidget<UButton>(TEXT("Button_image"));
+        UWidget* Actions = Select ? Select->GetParent() : nullptr;
+        auto* ActionsSlot = Actions ? Cast<UVerticalBoxSlot>(Actions->Slot) : nullptr;
+        if (ActionsSlot && ActionsSlot->GetHorizontalAlignment() != HAlign_Center)
+        {
+            ActionsSlot->SetHorizontalAlignment(HAlign_Center);
+            bChanged = true;
+        }
     }
 
     bool CompilePanel(UEditorUtilityWidgetBlueprint* Panel, bool WasDirty, FString& Error)
@@ -547,6 +581,7 @@ bool Apply(UBlueprint* Blueprint, FString& Error)
             bChanged = true;
         }
         if (!UpdateWorkflowLayout(Panel, bChanged, Error) || !UnifyReferencePreviews(Panel, bChanged, Error)) return false;
+        AdjustInputLayout(Tree, bChanged);
         return !bChanged || CompilePanel(Panel, WasDirty, Error);
     }
     for (const TCHAR* Name : {TEXT("ModeWindowsClick"), TEXT("A_matSelect"), TEXT("ComboBoxString"), TEXT("Submit_BTN"), TEXT("ImageText_WidgetSwitcher"), TEXT("A_controlNetPanel"), TEXT("G_None"), TEXT("G_BBox"), TEXT("G_Voxel"), TEXT("G_PointCloud"), TEXT("Switcher_image_1orMore"), TEXT("cancelBTN"), TEXT("ScrollBox_277")})
@@ -660,6 +695,7 @@ bool Apply(UBlueprint* Blueprint, FString& Error)
     }
     if (!FitReferencePreviews(Tree, Error) || !UpdateWorkflowLayout(Panel, bTextureInputsChanged, Error) ||
         !UnifyReferencePreviews(Panel, bTextureInputsChanged, Error)) return false;
+    AdjustInputLayout(Tree, bTextureInputsChanged);
     return CompilePanel(Panel, WasDirty, Error);
 }
 }
